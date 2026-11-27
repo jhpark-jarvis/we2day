@@ -598,10 +598,11 @@ html[data-theme="white"] :is(.auth-field, .record-search-fields) select { border
 }
 
 /* Sideways scrolling stays inside the photo strip. */
-.shared-photo-carousel { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 100%; gap: 16px; min-width: 0; max-width: 100%; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-inline: contain; scrollbar-width: thin; padding-bottom: 12px; }
+.shared-photo-carousel { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 8px) / 2); gap: 8px; min-width: 0; max-width: 100%; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+.shared-photo-carousel[data-single="true"] { grid-auto-columns: 100%; }
 .shared-photo-carousel > .photo-slide { min-width: 0; scroll-snap-align: start; }
-.photo-slide-navigation { display: flex; justify-content: flex-end; align-items: center; gap: 4px; margin-block: 8px; }
-.photo-slide-navigation > span { margin-right: 8px; color: var(--muted); font-size: 13px; }
+.photo-slide-navigation { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.photo-slide-navigation > span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .photo-image-frame { position: relative; min-width: 0; }
 .photo-image-frame > img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
 .photo-image-actions { border: 0; margin: 0; position: absolute; top: 10px; right: 10px; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; background: var(--surface); z-index: 1; }
@@ -718,6 +719,61 @@ body:has(.photo-upload-dialog[open], .photo-album-dialog[open]) { overflow: hidd
 .album-tools-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; font: inherit; font-size: 14px; }
 .album-tools-menu > button:hover:not(:disabled) { background: var(--soft); }
 .album-tools-menu > button:disabled { opacity: .45; cursor: default; }
+
+/* Date-first records workspace. The trash view retains its separate filters. */
+.shared-photo-section.record-album:has(.album-heading) { margin-top: 0; padding-top: 0; border-top: 0; }
+.record-album .album-heading { margin-bottom: 10px; }
+.record-album .photo-album-actions { gap: 0; }
+.album-date-label { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 4px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; font-size: clamp(13px, 3.6vw, 17px); font-weight: 600; line-height: 1.35; }
+.album-date-label svg { flex-shrink: 0; color: var(--accent); }
+.record-album-layout, .record-album-content { min-width: 0; }
+.record-album-dates { display: none; }
+.record-album-dates h3 { margin: 0 0 6px; padding-inline: 8px; font-size: 14px; font-weight: 600; }
+.record-album-dates p { margin: 8px; font-size: 13px; }
+.record-album-dates button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 6px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; }
+.record-album-dates button[aria-pressed="true"], .record-album-dates button:hover { background: var(--soft); }
+.record-album-dates small { color: var(--muted); }
+.record-album-content .loading-results { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); }
+.record-album-content .loading-results > div > .muted { margin: 16px 8px; }
+.record-album-content .photo-slide .shared-photo-card { min-width: 0; border: 0; padding: 0; background: transparent; }
+.record-album-content .photo-slide .photo-draft-story { margin: 0; }
+.album-photo-open { display: block; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 11px; background: var(--soft); overflow: hidden; }
+.album-photo-open img { display: block; width: 100%; height: auto; max-height: 420px; aspect-ratio: 5 / 4; object-fit: cover; }
+.memory-return { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 12px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.memory-return h2, .memory-return p { margin: 0; font-size: 13px; }
+.memory-return-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-left: auto; }
+.memory-return-actions .text-button { min-height: 44px; gap: 6px; padding: 5px 7px; border-color: transparent; font-size: 13px; }
+.album-photo-viewer { inset: 0; width: min(760px, calc(100% - 24px)); height: auto; max-height: calc(100dvh - 24px); margin: auto; padding: 8px 14px 12px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); color: var(--foreground); overflow: auto; overscroll-behavior: contain; }
+.album-photo-viewer[open] { display: block; }
+.album-photo-viewer::backdrop { background: rgb(30 22 18 / 58%); }
+.album-photo-viewer .photo-viewer-image { height: auto; max-height: min(62dvh, 580px); border-radius: 9px; }
+.album-photo-viewer .photo-viewer-close { top: 8px; right: 14px; background: transparent; color: var(--foreground); }
+.album-viewer-tools { display: flex; justify-content: space-between; align-items: center; min-height: 44px; gap: 0; padding-right: 44px; }
+.album-viewer-tools > span { font-size: 13px; font-variant-numeric: tabular-nums; }
+.album-viewer-tools fieldset { display: flex; min-width: 0; padding: 0; margin: 0; border: 0; }
+.album-viewer-tools form { display: block; margin: 0; }
+.album-viewer-caption { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 4px; text-align: center; overflow-wrap: anywhere; }
+.album-viewer-caption > div { min-width: 0; }
+.album-viewer-caption small { display: block; color: var(--muted); }
+.album-photo-viewer .photo-metadata { margin-top: 6px; }
+.record-search-dialog { box-sizing: border-box; position: fixed; inset: auto 0 0; width: min(560px, 100%); max-width: 100%; max-height: calc(100dvh - 16px); margin: 0 auto; padding: 12px 16px max(16px, env(safe-area-inset-bottom)); border: 1px solid var(--line); border-radius: 18px 18px 0 0; background: var(--surface); color: var(--foreground); overflow: auto; overscroll-behavior: contain; }
+.record-search-dialog::backdrop { background: rgb(30 22 18 / 38%); }
+.record-search-dialog .section-heading h2 { margin: 0; font-size: 18px; }
+.record-search-dialog .record-search-types { margin: 0 0 12px; padding: 0; border: 0; }
+.record-search-dialog :is(.monthly-photo-grid, .photo-search-grid) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+body:has(.record-search-dialog[open], .album-photo-viewer[open]) { overflow: hidden; }
+@media (min-width: 841px) {
+  .record-album-layout { display: grid; grid-template-columns: minmax(155px, .32fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+  .record-album-dates { display: block; padding: 12px 9px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); }
+  .record-search-dialog { inset: 0 0 0 auto; width: min(480px, 100%); height: 100dvh; max-height: 100dvh; margin: 0; border-block: 0; border-inline-end: 0; border-radius: 0; }
+}
+.record-album .photo-upload-dialog, .photo-upload-dialog.record-photo-panel { position: fixed; inset: auto 0 0; width: min(560px, 100%); max-width: 100%; max-height: calc(100dvh - 16px); margin: 0 auto; padding-bottom: max(16px, env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; }
+@media (min-width: 841px) {
+  .record-album .photo-upload-dialog, .photo-upload-dialog.record-photo-panel { inset: 0 0 0 auto; width: min(480px, 100%); height: 100dvh; max-height: 100dvh; margin: 0; border-block: 0; border-inline-end: 0; border-radius: 0; }
+}
+@media (max-width: 420px) {
+  .album-photo-open img { aspect-ratio: 1; }
+}
 
 .favorite-places { min-width: 0; margin-top: 12px; }
 .favorite-places-toolbar, .favorite-places-actions { display: flex; align-items: center; gap: 6px; }

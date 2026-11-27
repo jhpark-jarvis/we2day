@@ -161,7 +161,9 @@ test("compressed photo survives retry and is shared through API, SQL and private
     });
     expect((await b.request.get("/api/photos?month=2026-13")).status()).toBe(422);
     expect((await b.request.get("/api/photos?month=2026-10&date=2026-10-24")).status()).toBe(422);
-    expect((await third.request.get("/api/photos?month=2026-10")).status()).toBe(409);
+    const outsiderMonth = await third.request.get("/api/photos?month=2026-10");
+    expect(outsiderMonth.status()).toBe(200);
+    expect(await outsiderMonth.json()).toEqual({ month: "2026-10", days: [] });
     await b.route("**/api/photos?month=2026-10", (route) =>
       route.fulfill({ status: 503, json: { error: "합성 날짜 조회 실패" } }),
     );
@@ -190,8 +192,8 @@ test("compressed photo survives retry and is shared through API, SQL and private
     await expect(picker).not.toBeVisible();
     const albumActions = b.locator(".photo-album-actions");
     await expect(
-      albumActions.getByRole("link", { name: "기록 검색", exact: true }),
-    ).toHaveAttribute("href", "/memories/search");
+      albumActions.getByRole("button", { name: "기록 검색", exact: true }),
+    ).toHaveAttribute("aria-haspopup", "dialog");
     await expect(b.locator(".record-browse-toolbar")).toHaveCount(0);
     const more = albumActions.getByLabel("사진 도구", { exact: true });
     await more.click();
@@ -231,9 +233,12 @@ test("compressed photo survives retry and is shared through API, SQL and private
           .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
       )
       .toBe(true);
-    await card.getByText("휴대폰에서 원본 찾기", { exact: true }).click();
-    await expect(card.getByText("이름 미설정", { exact: true })).toBeVisible();
-    await expect(card.getByText("camera-day.jpg", { exact: true })).toBeVisible();
+    await card.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
+    const firstViewer = b.getByRole("dialog", { name: "사진 크게 보기" });
+    await firstViewer.getByText("휴대폰에서 원본 찾기", { exact: true }).click();
+    await expect(firstViewer.getByText("이름 미설정", { exact: true })).toBeVisible();
+    await expect(firstViewer.getByText("camera-day.jpg", { exact: true })).toBeVisible();
+    await firstViewer.getByRole("button", { name: "사진 크게 보기 닫기" }).click();
     const imageUrl = await card.getByRole("img").getAttribute("src");
     const canonical = await second.request.get(imageUrl || "");
     expect(canonical.headers()["content-type"]).toContain("image/webp");
@@ -244,75 +249,98 @@ test("compressed photo survives retry and is shared through API, SQL and private
     // A second view-only fixture isolates swipe/dialog layout from the real Storage lifecycle below.
     const album = await (await b.request.get("/api/photos?date=2026-10-24")).json();
     const secondId = "77777777-7777-4777-8777-777777777777";
+    const thirdId = "88888888-8888-4888-8888-888888888888";
     await b.route("**/api/photos?date=2026-10-24", (route) =>
       route.fulfill({
         json: {
-          items: [...album.items, { ...album.items[0], id: secondId, caption: "가로 탐색 예시" }],
+          items: [
+            ...album.items,
+            { ...album.items[0], id: secondId, caption: "가로 탐색 예시" },
+            { ...album.items[0], id: thirdId, caption: "세 번째 사진" },
+          ],
           next_after: null,
         },
       }),
     );
-    await b.route(`**/api/photos/${secondId}/image*`, (route) =>
+    const fakeImages = new RegExp(`/api/photos/(${secondId}|${thirdId})/image`);
+    await b.route(fakeImages, (route) =>
       route.fulfill({ body: canonicalBytes, contentType: "image/webp" }),
     );
     if (await b.getByLabel("사진 도구", { exact: true }).count())
       await b.getByLabel("사진 도구", { exact: true }).click();
     await b.getByRole("button", { name: "사진 새로고침", exact: true }).click();
-    await expect(b.locator(".shared-photo-card")).toHaveCount(2);
+    await expect(b.locator(".shared-photo-card")).toHaveCount(3);
     await expect(b.getByRole("button", { name: "앨범", exact: true })).toHaveCount(0);
     await expect(b.getByRole("button", { name: "휴지통", exact: true })).toHaveCount(0);
-    await expect(b.getByRole("heading", { name: "2026년 10월 24일", exact: true })).toBeVisible();
+    await expect(b.getByText("2026년 10월 24일", { exact: true })).toBeVisible();
     for (const width of [320, 393, 1425]) {
       await b.setViewportSize({ width, height: 852 });
-      await b.getByRole("button", { name: "다음 사진", exact: true }).click();
-      await expect(b.locator(".photo-slide-navigation")).toContainText("2 / 2");
+      const navigation = b.getByRole("navigation", { name: "사진 이동", exact: true });
+      await expect(navigation).toContainText("1–2 / 3");
+      await expect(b.locator(".photo-slide:not([inert])")).toHaveCount(2);
+      await navigation.getByRole("button", { name: "다음 사진", exact: true }).click();
+      await expect(navigation).toContainText("2–3 / 3");
       expect(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      const active = b.locator('.photo-slide[aria-hidden="false"]');
-      for (const name of ["사진 크게 보기", "사진 휴지통으로 이동"])
-        await expect(active.getByRole("button", { name, exact: true })).toHaveCSS(
-          "border-top-width",
-          "0px",
-        );
-      await active.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
-      await expect(b.getByRole("dialog", { name: "사진 크게 보기", exact: true })).toBeVisible();
-      const bounds = await b.getByRole("dialog").evaluate((el) => {
+      const trigger = b
+        .locator(".photo-slide:not([inert])")
+        .first()
+        .getByRole("button", { name: "사진 크게 보기", exact: true });
+      await trigger.click();
+      const viewer = b.getByRole("dialog", { name: "사진 크게 보기", exact: true });
+      await expect(viewer).toBeVisible();
+      await expect(viewer.getByRole("button", { name: "사진 휴지통으로 이동" })).toHaveCSS(
+        "border-top-width",
+        "0px",
+      );
+      const bounds = await viewer.evaluate((el) => {
         const r = el.getBoundingClientRect();
         return {
           x: r.x,
           y: r.y,
           width: r.width,
           height: r.height,
-          viewportWidth: innerWidth,
-          viewportHeight: innerHeight,
+          viewportWidth: document.documentElement.clientWidth,
+          viewportHeight: document.documentElement.clientHeight,
+          scrollbarGutter: Math.abs(innerWidth - document.documentElement.clientWidth),
         };
       });
-      expect(Math.abs(bounds.x)).toBeLessThanOrEqual(1);
-      expect(Math.abs(bounds.y)).toBeLessThanOrEqual(1);
-      expect(Math.abs(bounds.width - bounds.viewportWidth)).toBeLessThanOrEqual(18);
-      expect(Math.abs(bounds.height - bounds.viewportHeight)).toBeLessThanOrEqual(1);
-      await expect(b.locator("dialog img")).toHaveCSS("object-fit", "contain");
-      await b
-        .getByRole("dialog")
-        .screenshot({ path: testInfo.outputPath(`expanded-${width}.png`) });
-      await b.getByRole("button", { name: "사진 크게 보기 닫기", exact: true }).press("Escape");
-      await expect(b.getByRole("dialog")).toHaveCount(0);
-      await expect(
-        active.getByRole("button", { name: "사진 크게 보기", exact: true }),
-      ).toBeFocused();
+      expect(Math.abs(bounds.x + bounds.width / 2 - bounds.viewportWidth / 2)).toBeLessThanOrEqual(
+        Math.max(8, bounds.scrollbarGutter / 2 + 1),
+      );
+      expect(
+        Math.abs(bounds.y + bounds.height / 2 - bounds.viewportHeight / 2),
+      ).toBeLessThanOrEqual(2);
+      await expect(viewer.getByRole("img")).toHaveCSS("object-fit", "contain");
+      await viewer.getByRole("button", { name: "다음 사진", exact: true }).click();
+      await expect(viewer.getByRole("img", { name: "세 번째 사진" })).toBeVisible();
       if (width === 393) {
         const download = b.waitForEvent("download");
-        await active.getByRole("link", { name: "저장된 압축본 내려받기", exact: true }).click();
+        await viewer.getByRole("link", { name: "저장된 압축본 내려받기", exact: true }).click();
         expect((await download).suggestedFilename()).toBe("we2day-2026-10-24.webp");
       }
-      await b.getByRole("button", { name: "이전 사진", exact: true }).click();
-      await expect(b.locator(".photo-slide-navigation")).toContainText("1 / 2");
+      await viewer.screenshot({ path: testInfo.outputPath(`expanded-${width}.png`) });
+      await viewer
+        .getByRole("button", { name: "사진 크게 보기 닫기", exact: true })
+        .press("Escape");
+      await expect(viewer).not.toBeVisible();
+      await expect(trigger).toBeFocused();
+      await navigation.getByRole("button", { name: "이전 사진", exact: true }).click();
+      await expect(navigation).toContainText("1–2 / 3");
     }
     await b.setViewportSize({ width: 393, height: 852 });
-    await b
-      .locator('.photo-slide[aria-hidden="false"] .photo-image-actions')
-      .screenshot({ path: testInfo.outputPath("photo-icons.png") });
+    const search = b.getByRole("button", { name: "기록 검색", exact: true });
+    await search.click();
+    const explorer = b.getByRole("dialog", { name: "기록 검색", exact: true });
+    await explorer.getByRole("button", { name: "월간 추억", exact: true }).click();
+    await expect(explorer.getByRole("button", { name: "월간 추억", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(b).toHaveURL(/date=2026-10-24$/);
+    await b.keyboard.press("Escape");
+    await expect(search).toBeFocused();
     await b.unroute("**/api/photos?date=2026-10-24");
-    await b.unroute(`**/api/photos/${secondId}/image*`);
+    await b.unroute(fakeImages);
     if (await b.getByLabel("사진 도구", { exact: true }).count())
       await b.getByLabel("사진 도구", { exact: true }).click();
     await b.getByRole("button", { name: "사진 새로고침", exact: true }).click();
@@ -348,6 +376,7 @@ test("compressed photo survives retry and is shared through API, SQL and private
     expect(zip.subarray(0, 4)).toEqual(Buffer.from([80, 75, 3, 4]));
     expect(zip.includes(Buffer.from("manifest.json"))).toBe(true);
     expect(zip.includes(Buffer.from("가을날의 작은 산책"))).toBe(true);
+    await a.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
     await a.getByRole("button", { name: "사진 휴지통으로 이동", exact: true }).click();
     await expect(a.getByText("사진을 휴지통으로 옮겼어요.", { exact: true })).toBeVisible();
     await expect(a.locator(".shared-photo-card")).toHaveCount(0);
@@ -387,6 +416,7 @@ test("compressed photo survives retry and is shared through API, SQL and private
       await a.getByLabel("사진 도구", { exact: true }).click();
     await a.getByRole("button", { name: "사진 새로고침" }).click();
     await expect(a.locator(".shared-photo-card")).toHaveCount(1);
+    await a.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
     await a.getByRole("button", { name: "사진 휴지통으로 이동", exact: true }).click();
     await expect(a.getByText("사진을 휴지통으로 옮겼어요.", { exact: true })).toBeVisible();
     await expect(a.locator(".shared-photo-card")).toHaveCount(0);

@@ -1,4 +1,17 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
+
+// The WebKit runner does not open the OS date picker. Dispatch its native value-change events.
+async function chooseDate(input: Locator, date: string) {
+  await expect(input).toBeEnabled();
+  await input.evaluate((element, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!setter) throw new Error("Missing native date input setter");
+    setter.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  }, date);
+  await expect(input).toHaveValue(date);
+}
 
 test("shared photo edits move albums, preserve files and reject stale changes", async ({
   page,
@@ -47,7 +60,7 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
       mimeType: "image/jpeg",
       buffer: Buffer.from(data, "base64"),
     });
-    await page.getByLabel("만난 날짜", { exact: true }).fill("2026-10-25");
+    await chooseDate(page.getByLabel("만난 날짜", { exact: true }), "2026-10-25");
     await page.getByLabel("이 사진의 한마디", { exact: true }).fill("원래 설명");
     await page.getByRole("button", { name: "둘의 사진으로 저장", exact: true }).click();
     await expect(
@@ -55,6 +68,8 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     ).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "사진 업로드 닫기", exact: true }).click();
     await partner.goto("/memories?date=2026-10-25");
+    for (const view of [page, partner])
+      await view.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
     const download = page.getByRole("link", { name: "저장된 압축본 내려받기" });
     const href = await download.getAttribute("href");
     if (!href) throw new Error("Missing download URL");
@@ -62,7 +77,7 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     for (const view of [page, partner])
       await view.getByRole("button", { name: "사진 정보 수정", exact: true }).click();
     const dialog = partner.getByRole("dialog", { name: "사진 정보", exact: true });
-    await dialog.getByLabel("앨범 날짜", { exact: true }).fill("2026-10-24");
+    await chooseDate(dialog.getByLabel("앨범 날짜", { exact: true }), "2026-10-24");
     await dialog.getByLabel("설명", { exact: true }).fill("둘이 고친 설명");
     for (const width of [320, 393]) {
       await partner.setViewportSize({ width, height: 852 });
@@ -95,6 +110,7 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     expect(dates.days).toEqual([{ date: "2026-10-24", count: 1 }]);
     await page.goto("/memories?date=2026-10-24");
     await expect(page.locator(".shared-photo-card")).toContainText("둘이 고친 설명");
+    await page.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
     await page.getByRole("button", { name: "사진 휴지통으로 이동" }).click();
     await expect(page.locator(".shared-photo-card")).toHaveCount(0);
     await page.goto("/settings/trash");

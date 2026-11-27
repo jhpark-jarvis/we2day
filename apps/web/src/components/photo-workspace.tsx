@@ -39,6 +39,11 @@ const PhotoPreparation = dynamic(
     ),
   },
 );
+const RecordExplorer = dynamic(
+  () => import("@/components/record-explorer").then((m) => m.RecordExplorer),
+  { loading: () => <p role="status">검색 화면 준비 중…</p> },
+);
+type AlbumDates = { month: string; days: { date: string; count: number }[] };
 
 export function PhotoWorkspace({
   today,
@@ -47,6 +52,9 @@ export function PhotoWorkspace({
   names = {},
   trash = false,
   browseHref,
+  searchToday = today,
+  searchNames = { mine: "", partner: "" },
+  afterAlbum,
 }: {
   today: string;
   userId: string | null;
@@ -54,8 +62,12 @@ export function PhotoWorkspace({
   names?: Record<string, string>;
   trash?: boolean;
   browseHref?: string;
+  searchToday?: string;
+  searchNames?: { mine: string; partner: string };
+  afterAlbum?: ReactNode;
 }) {
   const [date, setDate] = useState(trash ? "" : today);
+  const [availability, setAvailability] = useState<AlbumDates>();
   const [selecting, setSelecting] = useState(false);
   const [recordId, setRecordId] = useState("");
   const [items, setItems] = useState<SharedPhoto[]>([]);
@@ -129,6 +141,20 @@ export function PhotoWorkspace({
     [trash],
   );
   const active = useRef<AbortController | null>(null);
+  const selectDate = (day: string) => {
+    if (day === date) return;
+    active.current?.abort();
+    setLoading(true);
+    setNotice("");
+    setSelecting(false);
+    setDate(day);
+  };
+  const monthDays = availability?.month === date.slice(0, 7) ? availability.days : [];
+  const recentDays = [...monthDays]
+    .sort(
+      (a, b) => Number(b.date === date) - Number(a.date === date) || b.date.localeCompare(a.date),
+    )
+    .slice(0, 4);
   const load = async (day: string, cursor: string | null = null) => {
     active.current?.abort();
     const controller = new AbortController();
@@ -213,21 +239,20 @@ export function PhotoWorkspace({
                 <AlbumDatePicker
                   date={date || today}
                   refresh={refresh}
-                  onChange={(day) => {
-                    if (day === date) return;
-                    active.current?.abort();
-                    setLoading(true);
-                    setDate(day);
-                  }}
+                  onChange={selectDate}
+                  onAvailability={setAvailability}
+                  showDate={!!browseHref}
                 />
               )}
-              <h2>
-                {trash
-                  ? "둘의 사진 휴지통"
-                  : isSupportedDate(date)
-                    ? `${date.slice(0, 4)}년 ${date.slice(5, 7)}월 ${date.slice(8, 10)}일`
-                    : "사진을 볼 날짜를 선택해 주세요"}
-              </h2>
+              {!browseHref && (
+                <h2>
+                  {trash
+                    ? "둘의 사진 휴지통"
+                    : isSupportedDate(date)
+                      ? `${date.slice(0, 4)}년 ${date.slice(5, 7)}월 ${date.slice(8, 10)}일`
+                      : "사진을 볼 날짜를 선택해 주세요"}
+                </h2>
+              )}
             </div>
             <div className="photo-album-actions">
               {trash && (
@@ -238,14 +263,7 @@ export function PhotoWorkspace({
                 />
               )}
               {!trash && browseHref && (
-                <Link
-                  className="icon-button"
-                  href={browseHref}
-                  aria-label="기록 검색"
-                  title="기록 검색"
-                >
-                  <Search size={20} aria-hidden="true" />
-                </Link>
+                <RecordSearchDialog today={searchToday} names={searchNames} />
               )}
               {!trash && (
                 <PhotoUploadDialog
@@ -325,103 +343,212 @@ export function PhotoWorkspace({
               </p>
             </div>
           )}
-          {notice && <p role="status">{notice}</p>}
-          {trash && (
-            <p className="settings-hint">
-              둘 다 사진을 복구할 수 있어요. 최소30일 보관 후 별도 확인으로 영구 삭제하며 자동
-              삭제는 하지 않아요.
-            </p>
-          )}
-          <LoadingRegion busy={loading} label="사진을 불러오는 중" className="loading-results">
-            {error && (
-              <p className="error-message" role="alert">
-                {error}
-              </p>
-            )}
-            <div
-              inert={loadedAlbum !== album}
-              style={{ visibility: loadedAlbum && loadedAlbum !== album ? "hidden" : undefined }}
-            >
-              {!trash && selecting && items.length > 0 && (
-                <div className="photo-export-toolbar">
-                  <button
-                    aria-busy={exporting}
-                    className="auth-button"
-                    type="button"
-                    disabled={exporting || selected.length === 0}
-                    onClick={() => void exportSelected()}
-                  >
-                    {`선택한 사진 ${selected.length}장 ZIP 내보내기`}
-                  </button>
-                  <p className="settings-hint">
-                    한 번에 최대20장 · 압축본과 원본 찾기 정보가 포함돼요. 원본 파일과 앱 복원
-                    기능은 포함하지 않아요.
+          <div className={browseHref ? "record-album-layout" : undefined}>
+            {browseHref && !trash && (
+              <aside className="record-album-dates" aria-label="앨범 날짜 목록">
+                <h3>앨범 날짜</h3>
+                {recentDays.length ? (
+                  recentDays.map(({ date: day, count }) => (
+                    <button
+                      type="button"
+                      key={day}
+                      aria-pressed={day === date}
+                      onClick={() => selectDate(day)}
+                    >
+                      <span>
+                        {Number(day.slice(5, 7))}월 {Number(day.slice(8, 10))}일
+                      </span>
+                      <small>{count}장</small>
+                    </button>
+                  ))
+                ) : (
+                  <p className="muted">
+                    {availability?.month === date.slice(0, 7)
+                      ? "이 달에는 사진이 없어요."
+                      : "달력에서 날짜를 고를 수 있어요."}
                   </p>
-                  {exportError && (
-                    <p className="error-message" role="alert">
-                      {exportError}
-                    </p>
-                  )}
-                </div>
-              )}
-              {!error && items.length === 0 && (
-                <p className="muted">
-                  {trash
-                    ? "휴지통이 비어 있어요."
-                    : "아직 이 날의 사진이 없어요. 첫 장면을 남겨보세요."}
+                )}
+              </aside>
+            )}
+            <div className={browseHref ? "record-album-content" : undefined}>
+              {notice && <p role="status">{notice}</p>}
+              {trash && (
+                <p className="settings-hint">
+                  둘 다 사진을 복구할 수 있어요. 최소30일 보관 후 별도 확인으로 영구 삭제하며 자동
+                  삭제는 하지 않아요.
                 </p>
               )}
-              <PhotoCollection carousel={!trash} count={items.length}>
-                {items
-                  .filter((photo) => !recordId || photo.id === recordId)
-                  .map((photo) => (
-                    <PhotoCard
-                      authorName={names[photo.created_by]}
-                      key={`${photo.id}:${photo.lifecycle_version}`}
-                      photo={photo}
-                      userId={userId}
-                      trash={trash}
-                      onChanged={changed}
-                      selected={selected.includes(photo.id)}
-                      selectingDisabled={exporting}
-                      onSelect={
-                        selecting
-                          ? () => {
-                              if (!selected.includes(photo.id) && selected.length >= 20) {
-                                setExportError("한 번에 최대20장까지 선택해 주세요.");
-                                return;
-                              }
-                              setExportError("");
-                              setSelected((current) =>
-                                current.includes(photo.id)
-                                  ? current.filter((id) => id !== photo.id)
-                                  : [...current, photo.id],
-                              );
-                            }
-                          : undefined
-                      }
-                    />
-                  ))}
-              </PhotoCollection>
-              {after && (
-                <button
-                  className="auth-button"
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void load(date, after)}
+              <LoadingRegion busy={loading} label="사진을 불러오는 중" className="loading-results">
+                {error && (
+                  <p className="error-message" role="alert">
+                    {error}
+                  </p>
+                )}
+                <div
+                  inert={loadedAlbum !== album}
+                  style={{
+                    visibility: loadedAlbum && loadedAlbum !== album ? "hidden" : undefined,
+                  }}
                 >
-                  사진 더 보기
-                </button>
-              )}
+                  {!trash && selecting && items.length > 0 && (
+                    <div className="photo-export-toolbar">
+                      <button
+                        aria-busy={exporting}
+                        className="auth-button"
+                        type="button"
+                        disabled={exporting || selected.length === 0}
+                        onClick={() => void exportSelected()}
+                      >
+                        {`선택한 사진 ${selected.length}장 ZIP 내보내기`}
+                      </button>
+                      <p className="settings-hint">
+                        한 번에 최대20장 · 압축본과 원본 찾기 정보가 포함돼요. 원본 파일과 앱 복원
+                        기능은 포함하지 않아요.
+                      </p>
+                      {exportError && (
+                        <p className="error-message" role="alert">
+                          {exportError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {!error && items.length === 0 && (
+                    <p className="muted">
+                      {trash
+                        ? "휴지통이 비어 있어요."
+                        : "아직 이 날의 사진이 없어요. 첫 장면을 남겨보세요."}
+                    </p>
+                  )}
+                  <PhotoCollection key={album} carousel={!trash} count={items.length}>
+                    {items
+                      .filter((photo) => !recordId || photo.id === recordId)
+                      .map((photo) => (
+                        <PhotoCard
+                          authorName={names[photo.created_by]}
+                          key={`${photo.id}:${photo.lifecycle_version}`}
+                          photo={photo}
+                          userId={userId}
+                          trash={trash}
+                          onChanged={changed}
+                          albumPhotos={trash ? undefined : items}
+                          albumNames={names}
+                          selected={selected.includes(photo.id)}
+                          selectingDisabled={exporting}
+                          onSelect={
+                            selecting
+                              ? () => {
+                                  if (!selected.includes(photo.id) && selected.length >= 20) {
+                                    setExportError("한 번에 최대20장까지 선택해 주세요.");
+                                    return;
+                                  }
+                                  setExportError("");
+                                  setSelected((current) =>
+                                    current.includes(photo.id)
+                                      ? current.filter((id) => id !== photo.id)
+                                      : [...current, photo.id],
+                                  );
+                                }
+                              : undefined
+                          }
+                        />
+                      ))}
+                  </PhotoCollection>
+                  {after && (
+                    <button
+                      className="auth-button"
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void load(date, after)}
+                    >
+                      사진 더 보기
+                    </button>
+                  )}
+                </div>
+              </LoadingRegion>
+              {afterAlbum}
             </div>
-          </LoadingRegion>
+          </div>
         </section>
       )}{" "}
       {!trash && !canSave && (
-        <div className="calendar-toolbar">
-          <PhotoUploadDialog today={today} canSave={false} onSaved={() => {}} />
-        </div>
+        <>
+          <div className="calendar-toolbar">
+            <PhotoUploadDialog today={today} canSave={false} onSaved={() => {}} />
+          </div>
+          {afterAlbum}
+        </>
       )}
+    </>
+  );
+}
+
+function RecordSearchDialog({
+  today,
+  names,
+}: {
+  today: string;
+  names: { mine: string; partner: string };
+}) {
+  const [opened, setOpened] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const heading = useId();
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="icon-button"
+        aria-label="기록 검색"
+        title="기록 검색"
+        aria-haspopup="dialog"
+        onClick={() => {
+          setOpened(true);
+          dialog.current?.showModal();
+        }}
+      >
+        <Search size={20} aria-hidden="true" />
+      </button>
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Native link activation also dispatches click. */}
+      <dialog
+        ref={dialog}
+        className="record-search-dialog"
+        aria-labelledby={heading}
+        onClose={() => trigger.current?.focus({ preventScroll: true })}
+        onClick={(event) => {
+          const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+          if (
+            link?.getAttribute("href")?.startsWith("/") &&
+            !link.hasAttribute("download") &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey
+          )
+            dialog.current?.close();
+        }}
+      >
+        <div className="section-heading">
+          <h2 id={heading}>기록 검색</h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="기록 검색 닫기"
+            onClick={() => dialog.current?.close()}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+        {opened && (
+          <RecordExplorer
+            today={today}
+            initialType="photos"
+            initialMonth={today.slice(0, 7)}
+            names={names}
+            embedded
+          />
+        )}
+      </dialog>
     </>
   );
 }
@@ -438,13 +565,14 @@ function PhotoCollection({
   const id = useId();
   const strip = useRef<HTMLElement>(null);
   const [index, setIndex] = useState(0);
+  const lastIndex = Math.max(0, count - 2);
   useEffect(() => {
-    setIndex((current) => Math.max(0, Math.min(current, count - 1)));
-  }, [count]);
+    setIndex((current) => Math.min(current, lastIndex));
+  }, [lastIndex]);
   function move(next: number) {
     const element = strip.current;
     if (!element) return;
-    const target = element.children[Math.max(0, Math.min(count - 1, next))] as
+    const target = element.children[Math.max(0, Math.min(lastIndex, next))] as
       | HTMLElement
       | undefined;
     if (target)
@@ -465,11 +593,32 @@ function PhotoCollection({
   if (!carousel) return <div className="shared-photo-grid">{children}</div>;
   return (
     <>
+      <section
+        id={id}
+        ref={strip}
+        className="shared-photo-carousel"
+        data-single={count === 1}
+        aria-label="사진 슬라이드"
+        tabIndex={count ? 0 : -1}
+        onKeyDown={keydown}
+        onScroll={() => {
+          const el = strip.current;
+          if (!el || el.children.length < 2) return;
+          const step =
+            el.children[1].getBoundingClientRect().left -
+            el.children[0].getBoundingClientRect().left;
+          if (step > 0)
+            setIndex(Math.max(0, Math.min(lastIndex, Math.round(el.scrollLeft / step))));
+        }}
+      >
+        {Children.map(children, (child, position) => (
+          <div className="photo-slide" inert={position < index || position > index + 1}>
+            {child}
+          </div>
+        ))}
+      </section>
       {count > 0 && (
         <nav className="photo-slide-navigation" aria-label="사진 이동">
-          <span aria-live="polite">
-            {index + 1} / {count}
-          </span>
           <button
             className="icon-button"
             type="button"
@@ -481,40 +630,22 @@ function PhotoCollection({
           >
             <ChevronLeft size={20} aria-hidden="true" />
           </button>
+          <span aria-live="polite">
+            {count === 1 ? "1" : `${index + 1}–${Math.min(index + 2, count)}`} / {count}
+          </span>
           <button
             className="icon-button"
             type="button"
             aria-label="다음 사진"
             title="다음 사진"
             aria-controls={id}
-            disabled={index >= count - 1}
+            disabled={index >= lastIndex}
             onClick={() => move(index + 1)}
           >
             <ChevronRight size={20} aria-hidden="true" />
           </button>
         </nav>
       )}
-      <section
-        id={id}
-        ref={strip}
-        className="shared-photo-carousel"
-        aria-label="사진 슬라이드"
-        tabIndex={count ? 0 : -1}
-        onKeyDown={keydown}
-        onScroll={() => {
-          const el = strip.current;
-          if (el?.clientWidth)
-            setIndex(
-              Math.max(0, Math.min(count - 1, Math.round(el.scrollLeft / (el.clientWidth + 16)))),
-            );
-        }}
-      >
-        {Children.map(children, (child, position) => (
-          <div className="photo-slide" inert={position !== index} aria-hidden={position !== index}>
-            {child}
-          </div>
-        ))}
-      </section>
     </>
   );
 }
@@ -575,13 +706,18 @@ function AlbumDatePicker({
   date,
   refresh,
   onChange,
+  onAvailability,
+  showDate = false,
 }: {
   date: string;
   refresh: number;
   onChange: (date: string) => void;
+  onAvailability: (availability: AlbumDates) => void;
+  showDate?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const dateLabel = useId();
   const [month, setMonth] = useState(date.slice(0, 7));
   const [days, setDays] = useState<{ date: string; count: number }[]>([]);
   const [loadedMonth, setLoadedMonth] = useState("");
@@ -608,6 +744,7 @@ function AlbumDatePicker({
           return;
         }
         setDays(body.days);
+        onAvailability({ month, days: body.days });
         setLoadedMonth(month);
         setError("");
       } catch {
@@ -618,7 +755,7 @@ function AlbumDatePicker({
       }
     })();
     return () => controller.abort();
-  }, [month, refresh, retry]);
+  }, [month, refresh, retry, onAvailability]);
   const [year, monthIndex] = parseDate(`${month}-01`);
   const start = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
   const count = daysInMonth(year, monthIndex);
@@ -632,9 +769,12 @@ function AlbumDatePicker({
       <button
         ref={trigger}
         type="button"
-        className="icon-button album-date-trigger"
+        className={
+          showDate ? "album-date-trigger album-date-label" : "icon-button album-date-trigger"
+        }
         title="앨범 날짜"
         aria-label="앨범 날짜"
+        aria-describedby={showDate ? dateLabel : undefined}
         aria-haspopup="dialog"
         onClick={() => {
           setLoading(true);
@@ -643,12 +783,20 @@ function AlbumDatePicker({
         }}
       >
         <CalendarDays size={20} aria-hidden="true" />
+        {showDate && (
+          <span id={dateLabel}>
+            {date.slice(0, 4)}년 {date.slice(5, 7)}월 {date.slice(8, 10)}일
+          </span>
+        )}
       </button>
       <dialog
         ref={dialog}
         className="photo-album-dialog"
         aria-labelledby="album-picker-title"
-        onClose={() => trigger.current?.focus()}
+        onClose={() => {
+          setMonth(date.slice(0, 7));
+          trigger.current?.focus();
+        }}
       >
         <div className="section-heading">
           <h2 id="album-picker-title">앨범 날짜</h2>

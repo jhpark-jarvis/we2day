@@ -1,3 +1,4 @@
+import { CalendarDays, Images } from "lucide-react";
 import type { Metadata } from "next";
 import { PageHeading } from "@/components/page-heading";
 import { PhotoWorkspace } from "@/components/photo-workspace";
@@ -32,31 +33,47 @@ export default async function MemoriesPage({
         key={selectedDate}
         today={selectedDate}
         browseHref="/memories/search"
+        searchToday={today}
+        searchNames={{
+          mine: context.data?.profiles.data?.mine?.display_name || "",
+          partner: context.data?.profiles.data?.partner?.display_name || "",
+        }}
+        afterAlbum={
+          <section className="memory-return" aria-label="작년 오늘 돌아보기">
+            <div>
+              <h2>작년 오늘</h2>
+              {lastYear && (
+                <p className="muted">
+                  {lastYear.slice(0, 4)}년 {lastYear.slice(5, 7)}월 {lastYear.slice(8, 10)}일
+                </p>
+              )}
+            </div>
+            {lastYear ? (
+              <div className="memory-return-actions">
+                <Link
+                  className="text-button"
+                  href={`/memories?date=${lastYear}`}
+                  aria-label="작년 오늘의 사진 보기"
+                >
+                  <Images size={16} aria-hidden="true" /> 사진
+                </Link>
+                <Link
+                  className="text-button"
+                  href={`/?date=${lastYear}`}
+                  aria-label="작년 오늘의 일정·만남 보기"
+                >
+                  <CalendarDays size={16} aria-hidden="true" /> 일정·만남
+                </Link>
+              </div>
+            ) : (
+              <p className="muted">작년에 같은 날짜가 없어요.</p>
+            )}
+          </section>
+        }
         userId={context.data?.user_id || null}
         canSave={!!context.data?.couple.data && !!context.data?.user_id}
         names={profileNames(context.data?.profiles.data || null)}
       />
-      <section className="settings-section" aria-label="작년 오늘 돌아보기">
-        <h2>작년 오늘은 어땠을까요?</h2>
-        {lastYear ? (
-          <>
-            <p className="muted">한국 날짜 기준 {lastYear}의 기록을 직접 열어볼 수 있어요.</p>
-            <div className="calendar-toolbar memory-return-actions">
-              <Link className="text-button" href={`/memories?date=${lastYear}`}>
-                작년 오늘의 사진 보기
-              </Link>
-              <Link className="text-button" href={`/?date=${lastYear}`}>
-                작년 오늘의 일정·만남 보기
-              </Link>
-            </div>
-          </>
-        ) : (
-          <p className="muted">
-            작년에 같은 날짜가 없거나 기록 지원 범위를 벗어났어요. 월간 추억에서 다른 날짜를
-            골라보세요.
-          </p>
-        )}
-      </section>
     </>
   );
 }

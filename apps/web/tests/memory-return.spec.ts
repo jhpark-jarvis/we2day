@@ -26,17 +26,18 @@ test("last-year links change album dates on the same route and survive reload", 
     await route.fulfill({ json: { items: [], next_after: null } });
   });
   await page.goto("/memories");
+  const albumDate = page.getByRole("button", { name: "앨범 날짜", exact: true });
   const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
   const lastYear = `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
   await expect(
-    page.getByText(`${today.slice(0, 4)}년 ${today.slice(5, 7)}월 ${today.slice(8, 10)}일`, {
+    albumDate.getByText(`${today.slice(0, 4)}년 ${today.slice(5, 7)}월 ${today.slice(8, 10)}일`, {
       exact: true,
     }),
   ).toBeVisible();
   await page.getByRole("link", { name: "작년 오늘의 사진 보기", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`date=${lastYear}$`));
   await expect(
-    page.getByText(
+    albumDate.getByText(
       `${lastYear.slice(0, 4)}년 ${lastYear.slice(5, 7)}월 ${lastYear.slice(8, 10)}일`,
       { exact: true },
     ),
@@ -44,7 +45,7 @@ test("last-year links change album dates on the same route and survive reload", 
   await expect.poll(() => dates.at(-1)).toBe(lastYear);
   await page.reload();
   await expect(
-    page.getByText(
+    albumDate.getByText(
       `${lastYear.slice(0, 4)}년 ${lastYear.slice(5, 7)}월 ${lastYear.slice(8, 10)}일`,
       { exact: true },
     ),
@@ -58,7 +59,7 @@ test("last-year links change album dates on the same route and survive reload", 
     .getByRole("link", { name: "기록", exact: true })
     .click();
   await expect(
-    page.getByText(`${today.slice(0, 4)}년 ${today.slice(5, 7)}월 ${today.slice(8, 10)}일`, {
+    albumDate.getByText(`${today.slice(0, 4)}년 ${today.slice(5, 7)}월 ${today.slice(8, 10)}일`, {
       exact: true,
     }),
   ).toBeVisible();
