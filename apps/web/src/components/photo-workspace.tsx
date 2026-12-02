@@ -716,6 +716,7 @@ function PhotoCollection({
         ref={strip}
         className="shared-photo-carousel"
         data-single={count === 1}
+        data-scrollable={lastIndex > 0}
         aria-label="사진 슬라이드"
         tabIndex={count ? 0 : -1}
         onKeyDown={keydown}

@@ -274,6 +274,9 @@ test("compressed photo survives retry and is shared through API, SQL and private
     await expect(b.getByText("2026년 10월 24일", { exact: true })).toBeVisible();
     for (const width of [320, 393, 1425]) {
       await b.setViewportSize({ width, height: 852 });
+      const strip = b.getByRole("region", { name: "사진 슬라이드", exact: true });
+      await expect(strip).toHaveCSS("overflow-y", "hidden");
+      await expect(strip).toHaveCSS("touch-action", "pan-x pinch-zoom");
       const navigation = b.getByRole("navigation", { name: "사진 이동", exact: true });
       await expect(navigation).toContainText("1–2 / 3");
       await expect(b.locator(".photo-slide:not([inert])")).toHaveCount(2);
