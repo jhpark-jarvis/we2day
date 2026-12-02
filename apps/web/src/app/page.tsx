@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { Suspense } from "react";
 import { AnniversarySummary } from "@/components/anniversary-summary";
 import { CalendarWorkspace } from "@/components/calendar-workspace";
@@ -13,7 +14,17 @@ type HomePageProps = {
   searchParams: Promise<{ date?: string }>;
 };
 
-export default function HomePage({ searchParams }: HomePageProps) {
+export default async function HomePage({ searchParams }: HomePageProps) {
+  const auth = getAuthConfig();
+  if (!auth) return <HomeCalendar searchParams={searchParams} />;
+
+  // This only selects a rendering path. The API still verifies the session and caller.
+  const key = `sb-${new URL(auth.url).hostname.split(".")[0]}-auth-token`;
+  const cookieStore = await cookies();
+  if (!cookieStore.has(key) && !cookieStore.has(`${key}.0`)) {
+    return <HomeCalendar searchParams={searchParams} />;
+  }
+
   return (
     <Suspense
       fallback={
