@@ -60,6 +60,7 @@ select { font: inherit; }
 .anniversary-summary strong { font-size: 16px; font-weight: 500; word-break: keep-all; }
 .anniversary-summary .icon-button { flex-shrink: 0; }
 .home-anniversary-slot { block-size: 60px; min-width: 0; }
+.home-startup-loading { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 164px; border: 1px solid var(--line); border-radius: 16px; color: var(--muted); background: var(--panel); }
 .home-anniversary-slot > .anniversary-summary { height: 60px; box-sizing: border-box; margin-bottom: 0; }
 .home-anniversary-slot .anniversary-summary > div { display: block; }
 .home-anniversary-slot .anniversary-summary strong, .home-anniversary-slot .anniversary-summary p { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

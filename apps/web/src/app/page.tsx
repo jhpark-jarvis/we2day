@@ -9,11 +9,26 @@ import { isSupportedDate, seoulToday } from "@/lib/calendar";
 import { type HomeRead, section } from "@/lib/page-reads";
 import { profileNames } from "@/lib/profiles";
 
-export default async function HomePage({
-  searchParams,
-}: {
+type HomePageProps = {
   searchParams: Promise<{ date?: string }>;
-}) {
+};
+
+export default function HomePage({ searchParams }: HomePageProps) {
+  return (
+    <Suspense
+      fallback={
+        <div className="home-startup-loading" role="status">
+          <span className="loading-spinner" aria-hidden="true" />
+          <span>일정을 불러오는 중</span>
+        </div>
+      }
+    >
+      <HomeCalendar searchParams={searchParams} />
+    </Suspense>
+  );
+}
+
+async function HomeCalendar({ searchParams }: HomePageProps) {
   const today = seoulToday();
   const { date } = await searchParams;
   const selectedDate = typeof date === "string" && isSupportedDate(date) ? date : today;

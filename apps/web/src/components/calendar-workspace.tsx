@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import {
   type KeyboardEvent,
@@ -28,14 +29,10 @@ import {
   useState,
 } from "react";
 import { deletePersonalAppointment } from "@/app/actions/appointments";
-import { AppointmentCourse } from "@/components/appointment-course";
-import { AppointmentForm } from "@/components/appointment-form";
 import { LoadingRegion } from "@/components/loading-region";
 import { LocalAppointmentTime } from "@/components/local-appointment-time";
-import { MeetingDayEditor } from "@/components/meeting-day";
 import { PageHeading } from "@/components/page-heading";
 import { PhotoStory } from "@/components/photo-story";
-import { PlaceSearch } from "@/components/place-search";
 import Link from "@/components/progress-link";
 import { We2AiIcon } from "@/components/we2-ai-icon";
 import { calendarDate, daysInMonth, isSupportedDate, parseDate } from "@/lib/calendar";
@@ -43,6 +40,26 @@ import type { MeetingDay } from "@/lib/meetings";
 import { usePageHistory } from "@/lib/page-history";
 import type { Appointment } from "@/lib/shared-calendar";
 import type { TimezoneView } from "@/lib/timezones";
+
+const AppointmentCourse = dynamic(() =>
+  import("@/components/appointment-course").then((module) => module.AppointmentCourse),
+);
+const AppointmentForm = dynamic(
+  () => import("@/components/appointment-form").then((module) => module.AppointmentForm),
+  {
+    loading: () => (
+      <p className="appointment-editor" role="status">
+        일정 입력 화면을 불러오는 중
+      </p>
+    ),
+  },
+);
+const MeetingDayEditor = dynamic(() =>
+  import("@/components/meeting-day").then((module) => module.MeetingDayEditor),
+);
+const PlaceSearch = dynamic(() =>
+  import("@/components/place-search").then((module) => module.PlaceSearch),
+);
 
 const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
 const examples = [
