@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import { AppShell } from "@/components/app-shell";
 import { PwaRegistration } from "@/components/pwa-registration";
-import { resolveTheme, THEME_COOKIE } from "@/lib/theme";
+import { APP_BACKGROUND, resolveTheme, THEME_COOKIE } from "@/lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -13,12 +13,22 @@ export const metadata: Metadata = {
   icons: { icon: "/pwa-icon/192?v=brand2", apple: "/pwa-icon/180?v=brand2" },
 };
 
-export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: APP_BACKGROUND,
+  colorScheme: "only light",
+};
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const theme = resolveTheme((await cookies()).get(THEME_COOKIE)?.value);
   return (
-    <html lang="ko" data-theme={theme}>
+    <html
+      lang="ko"
+      data-theme={theme}
+      style={{ backgroundColor: `var(--background, ${APP_BACKGROUND})`, colorScheme: "only light" }}
+    >
       <body>
         <PwaRegistration />
         <AppShell>{children}</AppShell>

@@ -1,4 +1,5 @@
 import type { MetadataRoute } from "next";
+import { APP_BACKGROUND } from "@/lib/theme";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -9,8 +10,8 @@ export default function manifest(): MetadataRoute.Manifest {
     start_url: "/",
     scope: "/",
     display: "standalone",
-    background_color: "#fcf9f4",
-    theme_color: "#fcf9f4",
+    background_color: APP_BACKGROUND,
+    theme_color: APP_BACKGROUND,
     lang: "ko",
     icons: [
       { src: "/pwa-icon/192?v=brand2", sizes: "192x192", type: "image/png", purpose: "any" },

@@ -1,5 +1,6 @@
 export const THEME_COOKIE = "we2day-theme";
 export const THEME_MAX_AGE = 60 * 60 * 24 * 365;
+export const APP_BACKGROUND = "#fcf9f4";
 export const themes = [
   { value: "warm", name: "웜 클린", description: "차분한 크림과 따뜻한 테라코타", character: null },
   { value: "white", name: "화이트", description: "밝은 화이트와 간결한 여백", character: null },
