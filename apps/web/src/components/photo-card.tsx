@@ -1,6 +1,16 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, Download, Maximize2, Pencil, Trash2, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Ellipsis,
+  Maximize2,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { type ReactNode, useActionState, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal, useFormStatus } from "react-dom";
 import { changePhoto, editPhoto } from "@/app/actions/photos";
@@ -11,16 +21,18 @@ function ActionSubmit({
   ready,
   icon = false,
   label,
+  restore = false,
 }: {
   children: ReactNode;
   ready: boolean;
   icon?: boolean;
   label: string;
+  restore?: boolean;
 }) {
   const { pending } = useFormStatus();
   return (
     <button
-      className={icon ? "icon-button" : "text-button"}
+      className={icon ? "icon-button" : restore ? "photo-restore-button" : "text-button"}
       type="submit"
       disabled={!ready || pending}
       aria-busy={pending}
@@ -84,8 +96,22 @@ function PhotoActionForm({
           </div>
         </>
       )}
-      <ActionSubmit ready={!!requestId} icon={icon} label={label}>
-        {icon ? <Trash2 size={18} aria-hidden="true" /> : label}
+      <ActionSubmit
+        ready={!!requestId && (action !== "purge" || confirmation === "영구 삭제")}
+        icon={icon}
+        label={label}
+        restore={action === "restore"}
+      >
+        {icon ? (
+          <Trash2 size={18} aria-hidden="true" />
+        ) : action === "restore" ? (
+          <>
+            <RotateCcw size={16} aria-hidden="true" />
+            복구
+          </>
+        ) : (
+          label
+        )}
       </ActionSubmit>
       {state.error && !icon && (
         <p className="error-message" role="alert">
@@ -123,6 +149,7 @@ export function PhotoCard({
   const [imageError, setImageError] = useState(false);
   const [viewing, setViewing] = useState<string>();
   const [actionError, setActionError] = useState("");
+  const [trashOptions, setTrashOptions] = useState(false);
   const expanded = !!viewing;
   const viewIndex = albumPhotos?.findIndex((item) => item.id === viewing) ?? -1;
   const activePhoto = albumPhotos?.[viewIndex] || photo;
@@ -167,7 +194,7 @@ export function PhotoCard({
     />
   );
   return (
-    <article className="shared-photo-card">
+    <article className={trash ? "shared-photo-card photo-trash-card" : "shared-photo-card"}>
       {!trash && onSelect && (
         <label className="annual-option photo-export-choice">
           <input
@@ -182,11 +209,11 @@ export function PhotoCard({
       {!photo.purging_at && (
         <figure className="photo-draft-story">
           <div className="photo-image-frame">
-            {albumPhotos ? (
+            {albumPhotos || trash ? (
               <button
                 ref={opener}
                 type="button"
-                className="album-photo-open"
+                className={trash ? "photo-trash-preview" : "album-photo-open"}
                 aria-label="사진 크게 보기"
                 title={photo.caption || "사진 크게 보기"}
                 disabled={imageError}
@@ -217,17 +244,15 @@ export function PhotoCard({
                   >
                     <Download size={18} aria-hidden="true" />
                   </a>
-                  {!trash && <PhotoEdit photo={photo} onChanged={onChanged} />}
-                  {!trash && (
-                    <PhotoActionForm
-                      photo={photo}
-                      action="trash"
-                      label="사진 휴지통으로 이동"
-                      onChanged={onChanged}
-                      icon
-                      onError={setActionError}
-                    />
-                  )}
+                  <PhotoEdit photo={photo} onChanged={onChanged} />
+                  <PhotoActionForm
+                    photo={photo}
+                    action="trash"
+                    label="사진 휴지통으로 이동"
+                    onChanged={onChanged}
+                    icon
+                    onError={setActionError}
+                  />
                 </fieldset>
                 {thumbnail}
               </>
@@ -366,7 +391,7 @@ export function PhotoCard({
           영구 삭제를 진행 중이에요. 다시 시도해 파일과 기록 정리를 마무리해 주세요.
         </p>
       )}
-      {!albumPhotos && <PhotoMetadata photo={photo} authorName={authorName} />}
+      {!albumPhotos && !trash && <PhotoMetadata photo={photo} authorName={authorName} />}
       {trash && (
         <>
           {photo.trashed_at && (
@@ -380,28 +405,59 @@ export function PhotoCard({
             </p>
           )}
           {!photo.purging_at && (
-            <PhotoActionForm
-              photo={photo}
-              action="restore"
-              label="원래 앨범으로 복구"
-              onChanged={onChanged}
-            />
-          )}
-          {canPurge ? (
-            <details className="photo-purge-confirm">
-              <summary>{photo.purging_at ? "영구 삭제 다시 시도" : "영구 삭제 확인 열기"}</summary>
+            <div className="photo-trash-actions">
               <PhotoActionForm
                 photo={photo}
-                action="purge"
-                label={photo.purging_at ? "영구 삭제 다시 시도하기" : "이 사진 영구 삭제하기"}
+                action="restore"
+                label="원래 앨범으로 복구"
                 onChanged={onChanged}
               />
-            </details>
-          ) : (
-            <p className="settings-hint">
-              30일 동안 보관해요. 자동으로 삭제하지 않으며, 삭제 시작 전까지 복구할 수 있어요.
-            </p>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="휴지통 사진 더보기"
+                aria-expanded={trashOptions}
+                aria-controls={`trash-options-${photo.id}`}
+                onClick={() => setTrashOptions(!trashOptions)}
+              >
+                <Ellipsis size={20} aria-hidden="true" />
+              </button>
+            </div>
           )}
+          <div
+            className="photo-trash-options"
+            id={`trash-options-${photo.id}`}
+            hidden={!trashOptions && !photo.purging_at}
+          >
+            {!photo.purging_at && (
+              <a
+                className="photo-trash-download"
+                href={imagePath}
+                download={`we2day-${photo.date}.webp`}
+              >
+                <Download size={16} aria-hidden="true" />
+                저장된 압축본 내려받기
+              </a>
+            )}
+            <PhotoMetadata photo={photo} authorName={authorName} />
+            {canPurge ? (
+              <details className="photo-purge-confirm">
+                <summary>
+                  {photo.purging_at ? "영구 삭제 다시 시도" : "영구 삭제 확인 열기"}
+                </summary>
+                <PhotoActionForm
+                  photo={photo}
+                  action="purge"
+                  label={photo.purging_at ? "영구 삭제 다시 시도하기" : "이 사진 영구 삭제하기"}
+                  onChanged={onChanged}
+                />
+              </details>
+            ) : (
+              <p className="settings-hint">
+                30일 동안 보관해요. 자동으로 삭제하지 않으며, 삭제 시작 전까지 복구할 수 있어요.
+              </p>
+            )}
+          </div>
         </>
       )}
     </article>

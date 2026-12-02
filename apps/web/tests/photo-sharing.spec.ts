@@ -386,6 +386,7 @@ test("compressed photo survives retry and is shared through API, SQL and private
     await expect(b.locator(".shared-photo-card")).toHaveCount(0);
     await b.goto("/settings/trash");
     await expect(b.locator(".shared-photo-card")).toHaveCount(1);
+    await b.setViewportSize({ width: 320, height: 700 });
     await expect(b.getByText(/휴지통 이동:/)).toBeVisible();
     await b.getByLabel("기록 날짜 (선택)").fill("2026-10-25");
     await expect(b.locator(".shared-photo-card")).toHaveCount(0);
@@ -403,9 +404,26 @@ test("compressed photo survives retry and is shared through API, SQL and private
           .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
       )
       .toBe(true);
+    const restore = b.getByRole("button", { name: "원래 앨범으로 복구", exact: true });
+    const trashOptions = b.getByRole("button", { name: "휴지통 사진 더보기", exact: true });
+    await expect(restore).toBeVisible();
+    await expect(trashOptions).toBeVisible();
+    const [restoreRect, optionsRect] = await Promise.all([
+      restore.boundingBox(),
+      trashOptions.boundingBox(),
+    ]);
+    if (!restoreRect || !optionsRect) throw new Error("Trash actions have no layout");
+    expect(restoreRect.y).toBeCloseTo(optionsRect.y, 0);
+    expect(restoreRect.x + restoreRect.width).toBeLessThanOrEqual(optionsRect.x);
+    expect(optionsRect.x + optionsRect.width).toBeLessThanOrEqual(320);
+    expect(optionsRect.height).toBeGreaterThanOrEqual(44);
+    await trashOptions.click();
+    await expect(b.getByRole("link", { name: "저장된 압축본 내려받기" })).toBeVisible();
     await expect(b.getByText("영구 삭제 확인 열기", { exact: true })).toHaveCount(0);
+    await trashOptions.click();
+    await expect(b.getByRole("link", { name: "저장된 압축본 내려받기" })).toBeHidden();
     await b.screenshot({ path: testInfo.outputPath("photo-trash-mobile.png"), fullPage: true });
-    await b.getByRole("button", { name: "원래 앨범으로 복구", exact: true }).click();
+    await restore.click();
     await expect(
       b.getByText("사진을 원래 날짜의 앨범으로 복구했어요.", { exact: true }),
     ).toBeVisible();
@@ -425,8 +443,13 @@ test("compressed photo survives retry and is shared through API, SQL and private
     if (await a.getByLabel("사진 도구", { exact: true }).count())
       await a.getByLabel("사진 도구", { exact: true }).click();
     await a.getByRole("button", { name: "사진 새로고침" }).click();
+    await expect(a.getByText("영구 삭제 확인 열기", { exact: true })).toBeHidden();
+    await a.getByRole("button", { name: "휴지통 사진 더보기", exact: true }).click();
     await a.getByText("영구 삭제 확인 열기", { exact: true }).click();
+    const purge = a.getByRole("button", { name: "이 사진 영구 삭제하기", exact: true });
+    await expect(purge).toBeDisabled();
     await a.getByLabel("확인 문구 ‘영구 삭제’ 입력").fill("영구 삭제");
+    await expect(purge).toBeEnabled();
     await request.post("http://127.0.0.1:54329/__lose-photo-delete-response");
     await a.getByRole("button", { name: "이 사진 영구 삭제하기", exact: true }).click();
     await expect(a.getByRole("main").getByRole("alert")).toContainText("연결하지 못했어요");
