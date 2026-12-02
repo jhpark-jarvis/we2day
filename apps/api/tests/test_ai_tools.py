@@ -473,15 +473,23 @@ def test_weather_fixed_hosts_city_forecast_and_range(monkeypatch):
                 json={
                     "results": [
                         {
-                            "name": "서울",
+                            "name": "서울숲",
+                            "country_code": "KR",
+                            "latitude": 37.54,
+                            "longitude": 127.04,
+                        },
+                        {
+                            "name": "서울특별시",
                             "country_code": "KR",
                             "latitude": 37.56,
                             "longitude": 126.98,
-                        }
+                        },
                     ]
                 },
             )
         assert request.url.host == "api.open-meteo.com"
+        assert request.url.params["latitude"] == "37.56"
+        assert request.url.params["longitude"] == "126.98"
         return httpx.Response(
             200,
             json={
@@ -503,6 +511,7 @@ def test_weather_fixed_hosts_city_forecast_and_range(monkeypatch):
     args = {"city": "서울", "date": today}
     result = run.execute("get_weather", args)
     assert result["forecast"]["rain_probability_percent"] == 30
+    assert result["forecast"]["city"] == "서울특별시"
     assert result["source"] == "https://open-meteo.com/" and len(run.weather) == 1
     assert run.execute("get_weather", args) == result and len(calls) == 2
     assert (
@@ -523,7 +532,13 @@ def test_weather_empty_city_and_failure_do_not_invent_forecast(monkeypatch):
         ai_tools.httpx,
         "Client",
         lambda **kw: original(
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"results": []})), **kw
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    json={"results": [{"name": "서울숲", "country_code": "KR"}]},
+                )
+            ),
+            **kw,
         ),
     )
     run = session()
@@ -538,6 +553,31 @@ def test_weather_empty_city_and_failure_do_not_invent_forecast(monkeypatch):
     )
     result = run.execute("get_weather", {"city": "서울", "date": today})
     assert result == {"error": "weather_unavailable"} and not run.weather
+
+
+def test_weather_all_missing_measurements_are_not_reported_as_a_forecast():
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+    steps = ai_tools.weather_requests(ai_tools.WeatherArguments(city="Seoul", date=today))
+    next(steps)
+    steps.send(
+        {
+            "results": [
+                {"name": "서울특별시", "country_code": "KR", "latitude": 37.56, "longitude": 126.98}
+            ]
+        }
+    )
+    with pytest.raises(StopIteration) as done:
+        steps.send(
+            {
+                "daily": {
+                    "time": [today],
+                    "temperature_2m_min": [None],
+                    "temperature_2m_max": [None],
+                    "precipitation_probability_max": [None],
+                }
+            }
+        )
+    assert done.value.value == {"error": "weather_unavailable"}
 
 
 def test_single_format_completion_stays_inside_budget(monkeypatch):

@@ -132,6 +132,11 @@ class WeatherSummary(BaseModel):
     rain_probability_percent: float | None = Field(default=None, ge=0, le=100)
 
 
+def weather_city_key(name: str) -> str:
+    name = name.strip().casefold()
+    return re.sub(r"(?<=[가-힣])(?:특별자치시|특별시|광역시|시|군)$", "", name)
+
+
 def weather_requests(arguments: WeatherArguments):
     target = date.fromisoformat(arguments.date)
     days = (target - datetime.now(ZoneInfo("Asia/Seoul")).date()).days
@@ -172,8 +177,11 @@ def weather_requests(arguments: WeatherArguments):
         "서귀포": "Seogwipo",
         "구리": "Guri",
     }
-    city_name = re.sub(r"(?:특별자치시|특별시|광역시|시)$", "", arguments.city.strip())
-    query = aliases.get(city_name, arguments.city)
+    city_name = weather_city_key(arguments.city)
+    query = aliases.get(city_name, arguments.city.strip())
+    query_name = weather_city_key(query)
+    names = {city_name, query_name}
+    names.update(name for name, alias in aliases.items() if weather_city_key(alias) == query_name)
     # Public city lookup only; no arbitrary URLs, user JWT, provider keys or house coordinates.
     geo = yield (
         "https://geocoding-api.open-meteo.com/v1/search",
@@ -184,7 +192,11 @@ def weather_requests(arguments: WeatherArguments):
             "count": 5,
         },
     )
-    cities = [c for c in geo.get("results", []) if c.get("country_code") == "KR"]
+    cities = [
+        c
+        for c in geo.get("results", [])
+        if c.get("country_code") == "KR" and weather_city_key(c["name"]) in names
+    ]
     if not cities:
         return {
             "error": "city_not_found",
@@ -215,6 +227,11 @@ def weather_requests(arguments: WeatherArguments):
         max_celsius=daily["temperature_2m_max"][0],
         rain_probability_percent=daily["precipitation_probability_max"][0],
     )
+    if all(
+        value is None
+        for value in (summary.min_celsius, summary.max_celsius, summary.rain_probability_percent)
+    ):
+        return {"error": "weather_unavailable"}
     return {
         "forecast": summary.model_dump(),
         "notice": "도시 대표 지점 일별 예보이며 확정 날씨가 아님.",
