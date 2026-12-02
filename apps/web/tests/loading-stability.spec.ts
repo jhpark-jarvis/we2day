@@ -90,9 +90,7 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
   await page.getByLabel("사진 선택").setInputFiles(path.resolve("public/demo/autumn.jpg"));
   await expect(page.getByRole("img", { name: "선택한 사진의 압축 미리보기" })).toBeVisible();
   await page.getByRole("button", { name: "둘의 사진으로 저장", exact: true }).click();
-  await expect(
-    page.getByText("둘의 사진으로 저장했어요. 창을 닫으면 앨범에서 확인할 수 있어요."),
-  ).toBeVisible();
+  await expect(page.getByText("1장 저장 완료")).toBeVisible();
 
   for (const [width, theme] of [
     [390, "warm"],
@@ -242,9 +240,7 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
     await page.unroute("**/api/photos?month=2025-01");
     await album.getByLabel("사진 도구", { exact: true }).click();
     await album.getByRole("button", { name: "사진 새로고침", exact: true }).click();
-    await expect(
-      album.getByText("아직 이 날의 사진이 없어요. 첫 장면을 남겨보세요."),
-    ).toBeVisible();
+    await expect(album.getByText("아직 이 날의 사진이 없어요.", { exact: true })).toBeVisible();
 
     for (const [url, label, pattern] of [
       ["/questions/search", "질문 검색", "**/questions/search*"],

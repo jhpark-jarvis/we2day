@@ -1,9 +1,10 @@
 "use client";
 import { Search } from "lucide-react";
 import Image from "next/image";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { searchPhotos } from "@/app/actions/photo-search";
 import { LoadingRegion } from "@/components/loading-region";
+import { RecordPhotoPreview } from "@/components/photo-card";
 import Link from "@/components/progress-link";
 import type { PhotoSearchPage, PhotoSearchQuery } from "@/lib/photo-search";
 import { zonedTimestamp } from "@/lib/timezones";
@@ -27,6 +28,7 @@ export function PhotoSearch({
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState("");
   const [pending, run] = useTransition();
+  const filters = useRef<HTMLDetailsElement>(null);
   const input = { start_date: startDate, end_date: endDate, query: query.trim(), field, uploader };
   const changed = submitted && JSON.stringify(input) !== JSON.stringify(submitted);
   function search(next: number, conditions: PhotoSearchQuery) {
@@ -38,6 +40,7 @@ export function PhotoSearch({
           setResult(response.data);
           setSubmitted(conditions);
           setOffset(next);
+          if (filters.current) filters.current.open = false;
         } else setError(response.error);
       } catch {
         setError("사진을 찾지 못했어요. 연결을 확인한 뒤 다시 검색해 주세요.");
@@ -47,40 +50,77 @@ export function PhotoSearch({
   return (
     <LoadingRegion busy={pending} label="사진을 찾는 중">
       <form
+        aria-label="사진 검색 조건"
+        onInvalidCapture={(event) => {
+          if (event.target instanceof Node && filters.current?.contains(event.target))
+            filters.current.open = true;
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           search(0, input);
         }}
       >
-        <fieldset className="meeting-fields" disabled={pending}>
-          <div className="plan-basics">
+        <fieldset className="search-fields" disabled={pending}>
+          <div className="search-query-row">
             <div className="auth-field">
-              <label htmlFor="photo-search-start">시작 날짜</label>
+              <label htmlFor="photo-search-text">
+                {field === "caption"
+                  ? "사진 한마디"
+                  : field === "filename"
+                    ? "원래 파일명"
+                    : "기기 정보"}{" "}
+                검색어 (선택)
+              </label>
               <input
-                id="photo-search-start"
-                type="date"
-                value={startDate}
-                min="2000-01-01"
-                max="2100-12-31"
-                required
-                onChange={(e) => setStartDate(e.target.value)}
+                id="photo-search-text"
+                type="search"
+                value={query}
+                maxLength={100}
+                onChange={(e) => setQuery(e.target.value)}
               />
             </div>
-            <div className="auth-field">
-              <label htmlFor="photo-search-end">마지막 날짜</label>
-              <input
-                id="photo-search-end"
-                type="date"
-                value={endDate}
-                min="2000-01-01"
-                max="2100-12-31"
-                required
-                onChange={(e) => setEndDate(e.target.value)}
-              />
-            </div>
+            <button
+              className="primary-button"
+              type="submit"
+              aria-label="사진 검색"
+              aria-busy={pending}
+            >
+              <Search size={17} aria-hidden="true" /> 찾기
+            </button>
           </div>
-          <details className="optional-fields">
-            <summary>상세 필터</summary>
+          <details ref={filters} className="search-filter">
+            <summary>
+              <span>상세 필터</span>
+              <small>
+                {startDate} – {endDate}
+              </small>
+            </summary>
+            <div className="plan-basics">
+              <div className="auth-field">
+                <label htmlFor="photo-search-start">시작 날짜</label>
+                <input
+                  id="photo-search-start"
+                  type="date"
+                  value={startDate}
+                  min="2000-01-01"
+                  max="2100-12-31"
+                  required
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+              </div>
+              <div className="auth-field">
+                <label htmlFor="photo-search-end">마지막 날짜</label>
+                <input
+                  id="photo-search-end"
+                  type="date"
+                  value={endDate}
+                  min="2000-01-01"
+                  max="2100-12-31"
+                  required
+                  onChange={(e) => setEndDate(e.target.value)}
+                />
+              </div>
+            </div>
             <div className="plan-basics">
               <div className="auth-field">
                 <label htmlFor="photo-search-field">사진 검색 항목</label>
@@ -107,35 +147,10 @@ export function PhotoSearch({
                 </select>
               </div>
             </div>
+            <p className="settings-hint">
+              최대 366일 · 검색어를 비우면 기간 내 사진을 모두 찾아요.
+            </p>
           </details>
-          <div className="auth-field">
-            <label htmlFor="photo-search-text">
-              {field === "caption"
-                ? "사진 한마디"
-                : field === "filename"
-                  ? "원래 파일명"
-                  : "기기 정보"}{" "}
-              검색어 (선택)
-            </label>
-            <input
-              id="photo-search-text"
-              value={query}
-              maxLength={100}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <p className="settings-hint">
-            한 번에 최대 366일을 찾아요. 검색어를 비우면 해당 기간의 사진을 모두 찾아요.
-          </p>
-          <button
-            className="icon-button search-submit"
-            type="submit"
-            aria-label="사진 검색"
-            title="사진 검색"
-            aria-busy={pending}
-          >
-            <Search size={19} aria-hidden="true" />
-          </button>
         </fieldset>
       </form>
       {error && (
@@ -146,10 +161,8 @@ export function PhotoSearch({
       {result && submitted && (
         <section aria-label="사진 검색 결과" aria-busy={pending}>
           <h2>검색 결과</h2>
-          <p className="settings-hint">
-            {submitted.start_date} ~ {submitted.end_date} · 이번 페이지 {result.items.length}장
-          </p>
-          <p className="settings-hint">
+          <p className="settings-hint search-result-summary">
+            <span>이번 페이지 {result.items.length}장</span>
             <span className="sr-only">적용한 상세 필터: </span>
             <span className="status-chip">
               {submitted.field === "caption"
@@ -177,13 +190,22 @@ export function PhotoSearch({
           <div className="photo-search-grid">
             {result.items.map((photo) => (
               <article className="photo-search-card" key={photo.id}>
-                <Image
-                  src={`/api/photos/${photo.id}/image?thumbnail=true`}
-                  alt={photo.caption || "함께한 날의 사진"}
-                  width={400}
-                  height={300}
-                  unoptimized
-                />
+                <RecordPhotoPreview className="photo-result-preview" photo={photo}>
+                  <Image
+                    src={`/api/photos/${photo.id}/image?thumbnail=true`}
+                    alt={photo.caption || "함께한 날의 사진"}
+                    width={400}
+                    height={300}
+                    unoptimized
+                  />
+                </RecordPhotoPreview>
+                <Link
+                  className="album-result-link"
+                  href={`/memories?date=${photo.date}`}
+                  aria-label={`${photo.date} 앨범 보기`}
+                >
+                  {Number(photo.date.slice(5, 7))}월 {Number(photo.date.slice(8, 10))}일 앨범
+                </Link>
                 <p className="preserve-lines">{photo.caption || "한마디 없는 사진"}</p>
                 <details>
                   <summary>휴대폰에서 원본 찾기</summary>
@@ -204,9 +226,6 @@ export function PhotoSearch({
                     압축본을 보관해요.
                   </p>
                 </details>
-                <Link className="text-button" href={`/memories?date=${photo.date}`}>
-                  {photo.date} 앨범 보기
-                </Link>
               </article>
             ))}
           </div>

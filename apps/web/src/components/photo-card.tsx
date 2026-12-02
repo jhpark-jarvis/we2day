@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   Ellipsis,
+  Info,
   Maximize2,
   Pencil,
   RotateCcw,
@@ -150,6 +151,7 @@ export function PhotoCard({
   const [viewing, setViewing] = useState<string>();
   const [actionError, setActionError] = useState("");
   const [trashOptions, setTrashOptions] = useState(false);
+  const [viewerPanel, setViewerPanel] = useState<"info" | "more">();
   const expanded = !!viewing;
   const viewIndex = albumPhotos?.findIndex((item) => item.id === viewing) ?? -1;
   const activePhoto = albumPhotos?.[viewIndex] || photo;
@@ -163,6 +165,10 @@ export function PhotoCard({
   );
   const viewer = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
+  const showPhoto = (id: string) => {
+    setViewerPanel(undefined);
+    setViewing(id);
+  };
   useEffect(() => {
     if (expanded && !viewer.current?.open) viewer.current?.showModal();
     if (expanded)
@@ -203,13 +209,15 @@ export function PhotoCard({
             disabled={selectingDisabled}
             onChange={onSelect}
           />
-          이 사진 내보내기 선택
+          <span className="sr-only">이 사진 내보내기 선택</span>
         </label>
       )}
       {!photo.purging_at && (
         <figure className="photo-draft-story">
           <div className="photo-image-frame">
-            {albumPhotos || trash ? (
+            {onSelect ? (
+              thumbnail
+            ) : albumPhotos || trash ? (
               <button
                 ref={opener}
                 type="button"
@@ -217,7 +225,7 @@ export function PhotoCard({
                 aria-label="사진 크게 보기"
                 title={photo.caption || "사진 크게 보기"}
                 disabled={imageError}
-                onClick={() => setViewing(photo.id)}
+                onClick={() => showPhoto(photo.id)}
               >
                 {thumbnail}
               </button>
@@ -231,7 +239,7 @@ export function PhotoCard({
                     aria-label="사진 크게 보기"
                     title="사진 크게 보기"
                     disabled={imageError}
-                    onClick={() => setViewing(photo.id)}
+                    onClick={() => showPhoto(photo.id)}
                   >
                     <Maximize2 size={18} aria-hidden="true" />
                   </button>
@@ -275,52 +283,19 @@ export function PhotoCard({
             ref={viewer}
             className={albumPhotos ? "photo-viewer album-photo-viewer" : "photo-viewer"}
             aria-label="사진 크게 보기"
-            onCancel={(event) => {
-              if (event.target === event.currentTarget) setViewing(undefined);
-            }}
             onClose={(event) => {
               if (event.target !== event.currentTarget) return;
               setViewing(undefined);
               opener.current?.focus({ preventScroll: true });
             }}
           >
-            {albumPhotos && (
-              <div className="album-viewer-tools">
-                <span>{activePhoto.date}</span>
-                <fieldset
-                  aria-label="사진 작업"
-                  key={`${activePhoto.id}:${activePhoto.lifecycle_version}`}
-                >
-                  <PhotoEdit photo={activePhoto} onChanged={viewerChanged} />
-                  <a
-                    className="icon-button"
-                    href={`/api/photos/${activePhoto.id}/image`}
-                    download={`we2day-${activePhoto.date}.webp`}
-                    aria-label="저장된 압축본 내려받기"
-                    title="저장된 압축본 내려받기"
-                  >
-                    <Download size={18} aria-hidden="true" />
-                  </a>
-                  <PhotoActionForm
-                    photo={activePhoto}
-                    action="trash"
-                    label="사진 휴지통으로 이동"
-                    onChanged={viewerChanged}
-                    icon
-                    onError={setActionError}
-                  />
-                </fieldset>
-              </div>
-            )}
+            {albumPhotos && <p className="album-viewer-date">{activePhoto.date}</p>}
             <button
               className="icon-button photo-viewer-close"
               type="button"
               aria-label="사진 크게 보기 닫기"
               title="닫기"
-              onClick={() => {
-                setViewing(undefined);
-                requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
-              }}
+              onClick={() => viewer.current?.close()}
             >
               <X size={22} aria-hidden="true" />
             </button>
@@ -342,7 +317,7 @@ export function PhotoCard({
                     type="button"
                     aria-label="이전 사진"
                     disabled={viewIndex <= 0}
-                    onClick={() => setViewing(albumPhotos[viewIndex - 1]?.id)}
+                    onClick={() => showPhoto(albumPhotos[viewIndex - 1].id)}
                   >
                     <ChevronLeft size={20} aria-hidden="true" />
                   </button>
@@ -357,7 +332,7 @@ export function PhotoCard({
                     type="button"
                     aria-label="다음 사진"
                     disabled={viewIndex < 0 || viewIndex >= albumPhotos.length - 1}
-                    onClick={() => setViewing(albumPhotos[viewIndex + 1]?.id)}
+                    onClick={() => showPhoto(albumPhotos[viewIndex + 1].id)}
                   >
                     <ChevronRight size={20} aria-hidden="true" />
                   </button>
@@ -367,10 +342,58 @@ export function PhotoCard({
                     {actionError}
                   </p>
                 )}
-                <PhotoMetadata
-                  photo={activePhoto}
-                  authorName={albumNames?.[activePhoto.created_by]}
-                />
+                <fieldset className="album-viewer-tools" aria-label="사진 작업">
+                  <button
+                    className="album-viewer-action"
+                    type="button"
+                    aria-expanded={viewerPanel === "info"}
+                    onClick={() => setViewerPanel(viewerPanel === "info" ? undefined : "info")}
+                  >
+                    <Info size={17} aria-hidden="true" /> 정보
+                  </button>
+                  <PhotoEdit
+                    key={activePhoto.id}
+                    photo={activePhoto}
+                    onChanged={viewerChanged}
+                    labelVisible
+                  />
+                  <a
+                    className="album-viewer-action"
+                    href={`/api/photos/${activePhoto.id}/image`}
+                    download={`we2day-${activePhoto.date}.webp`}
+                    aria-label="저장된 압축본 내려받기"
+                  >
+                    <Download size={17} aria-hidden="true" /> 받기
+                  </a>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="사진 더보기"
+                    aria-expanded={viewerPanel === "more"}
+                    onClick={() => setViewerPanel(viewerPanel === "more" ? undefined : "more")}
+                  >
+                    <Ellipsis size={20} aria-hidden="true" />
+                  </button>
+                </fieldset>
+                <div hidden={viewerPanel !== "info"} className="album-viewer-extra">
+                  <PhotoMetadata
+                    photo={activePhoto}
+                    authorName={albumNames?.[activePhoto.created_by]}
+                    expanded
+                  />
+                </div>
+                <div hidden={viewerPanel !== "more"} className="album-viewer-extra">
+                  <details key={activePhoto.id}>
+                    <summary>휴지통으로 이동</summary>
+                    <p className="settings-hint">설정의 사진 휴지통에서 다시 복구할 수 있어요.</p>
+                    <PhotoActionForm
+                      photo={activePhoto}
+                      action="trash"
+                      label="사진 휴지통으로 이동"
+                      onChanged={viewerChanged}
+                    />
+                  </details>
+                </div>
               </>
             )}
           </dialog>,
@@ -464,46 +487,117 @@ export function PhotoCard({
   );
 }
 
-function PhotoMetadata({ photo, authorName }: { photo: SharedPhoto; authorName?: string }) {
-  return (
+function PhotoMetadata({
+  photo,
+  authorName,
+  expanded = false,
+}: {
+  photo: SharedPhoto;
+  authorName?: string;
+  expanded?: boolean;
+}) {
+  const content = (
+    <dl className="detail-list photo-details">
+      <div>
+        <dt>올린 사람</dt>
+        <dd>{authorName || "이름 미설정"}</dd>
+      </div>
+      <div>
+        <dt>올린 시각</dt>
+        <dd>{koreanTimestamp(photo.uploaded_at)} (한국 시간)</dd>
+      </div>
+      <div>
+        <dt>원본 파일명</dt>
+        <dd>{photo.filename}</dd>
+      </div>
+      <div>
+        <dt>촬영 기기</dt>
+        <dd>{photo.device || "기기 정보 없음"}</dd>
+      </div>
+      <div>
+        <dt>촬영 시각</dt>
+        <dd>{photo.captured_at ? `${photo.captured_at} (사진 기록값)` : "촬영 시각 없음"}</dd>
+      </div>
+      <div>
+        <dt>파일 수정</dt>
+        <dd>{photo.file_modified ? koreanTimestamp(photo.file_modified) : "수정 시각 없음"}</dd>
+      </div>
+    </dl>
+  );
+  return expanded ? (
+    content
+  ) : (
     <details className="photo-metadata">
       <summary>휴대폰에서 원본 찾기</summary>
-      <dl className="detail-list photo-details">
-        <div>
-          <dt>올린 사람</dt>
-          <dd>{authorName || "이름 미설정"}</dd>
-        </div>
-        <div>
-          <dt>올린 시각</dt>
-          <dd>{koreanTimestamp(photo.uploaded_at)} (한국 시간)</dd>
-        </div>
-        <div>
-          <dt>원본 파일명</dt>
-          <dd>{photo.filename}</dd>
-        </div>
-        <div>
-          <dt>촬영 기기</dt>
-          <dd>{photo.device || "기기 정보 없음"}</dd>
-        </div>
-        <div>
-          <dt>촬영 시각</dt>
-          <dd>{photo.captured_at ? `${photo.captured_at} (사진 기록값)` : "촬영 시각 없음"}</dd>
-        </div>
-        <div>
-          <dt>파일 수정</dt>
-          <dd>{photo.file_modified ? koreanTimestamp(photo.file_modified) : "수정 시각 없음"}</dd>
-        </div>
-      </dl>
+      {content}
     </details>
+  );
+}
+
+export function RecordPhotoPreview({
+  photo,
+  children,
+  className,
+}: {
+  photo: { id: string; date: string; caption: string };
+  children: ReactNode;
+  className: string;
+}) {
+  const viewer = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [opened, setOpened] = useState(false);
+  const label = photo.caption || `${photo.date}에 남긴 사진`;
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className={className}
+        aria-haspopup="dialog"
+        aria-label={`${label} 크게 보기`}
+        onClick={() => {
+          setOpened(true);
+          viewer.current?.showModal();
+        }}
+      >
+        {children}
+      </button>
+      <dialog
+        ref={viewer}
+        className="photo-viewer album-photo-viewer record-photo-preview"
+        aria-label="사진 크게 보기"
+        onClose={() => {
+          setOpened(false);
+          trigger.current?.focus({ preventScroll: true });
+        }}
+      >
+        <p className="album-viewer-date">{photo.date}</p>
+        <button
+          type="button"
+          className="icon-button photo-viewer-close"
+          aria-label="사진 크게 보기 닫기"
+          onClick={() => viewer.current?.close()}
+        >
+          <X size={20} aria-hidden="true" />
+        </button>
+        {opened && (
+          // biome-ignore lint/performance/noImgElement: private authenticated image, loaded when opened only
+          <img className="photo-viewer-image" src={`/api/photos/${photo.id}/image`} alt={label} />
+        )}
+        {photo.caption && <p className="record-preview-caption">{photo.caption}</p>}
+      </dialog>
+    </>
   );
 }
 
 function PhotoEdit({
   photo,
   onChanged,
+  labelVisible = false,
 }: {
   photo: SharedPhoto;
   onChanged: (message: string, date?: string) => void;
+  labelVisible?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -545,12 +639,13 @@ function PhotoEdit({
       <button
         ref={trigger}
         type="button"
-        className="icon-button"
+        className={labelVisible ? "album-viewer-action" : "icon-button"}
         aria-label="사진 정보 수정"
         title="사진 정보 수정"
         onClick={() => dialog.current?.showModal()}
       >
         <Pencil size={18} aria-hidden="true" />
+        {labelVisible && "편집"}
       </button>
       <dialog
         ref={dialog}

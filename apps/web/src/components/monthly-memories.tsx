@@ -1,8 +1,9 @@
 "use client";
-import { Search } from "lucide-react";
+import { CalendarDays, ChevronRight, Search } from "lucide-react";
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LoadingRegion } from "@/components/loading-region";
+import { RecordPhotoPreview } from "@/components/photo-card";
 import Link from "@/components/progress-link";
 import type { MonthlyMemories as MonthData } from "@/lib/monthly";
 
@@ -45,7 +46,7 @@ export function MonthlyMemories({ initialMonth }: { initialMonth: string }) {
   return (
     <section aria-label="월간 추억">
       <form
-        className="calendar-toolbar"
+        className="search-query-row monthly-picker"
         onSubmit={(event) => {
           event.preventDefault();
           void load(month);
@@ -73,10 +74,11 @@ export function MonthlyMemories({ initialMonth }: { initialMonth: string }) {
           <Search size={20} aria-hidden="true" />
         </button>
       </form>
-      <p className="settings-hint">
-        {loaded || initialMonth}의 기록
-        {loaded && loaded !== month ? " · 조건을 바꿨어요. 검색하면 반영돼요." : ""}
-      </p>
+      {loaded && loaded !== month && (
+        <p className="settings-hint" role="status">
+          {loaded}의 결과 · 바꾼 월을 보려면 조회해 주세요.
+        </p>
+      )}
       <LoadingRegion busy={pending} label="월간 추억을 불러오는 중" className="loading-results">
         {error && (
           <p role="alert" className="error-message">
@@ -95,13 +97,6 @@ export function MonthlyMemories({ initialMonth }: { initialMonth: string }) {
                 <dd>{data.photo_count}장</dd>
               </div>
             </dl>
-            <details className="compact-help">
-              <summary>집계 기준</summary>
-              <p className="settings-hint">
-                만난 날은 직접 체크한 날짜만 세어요. 사진·약속만으로 만남이나 실제 방문을 추정하지
-                않아요. 휴지통·저장 미완료 사진은 제외해요.
-              </p>
-            </details>
             {data.photo_count > 6 && (
               <p className="settings-hint">
                 날짜별 카드에 최근 사진 6장을 나눠 보여요. 해당 날짜의 앨범에서 나머지도 볼 수
@@ -113,16 +108,39 @@ export function MonthlyMemories({ initialMonth }: { initialMonth: string }) {
                 .filter((day) => day.met || day.photo_count > 0)
                 .map((day) => (
                   <li key={day.date}>
-                    <strong>{day.date}</strong>
+                    <div className="monthly-day-heading">
+                      <Link
+                        className="record-result-link"
+                        href={`/memories?date=${day.date}`}
+                        aria-label={`${day.date} 이 날짜의 사진`}
+                      >
+                        <span>
+                          <strong>
+                            {Number(day.date.slice(5, 7))}월 {Number(day.date.slice(8))}일
+                          </strong>
+                          <small>
+                            {day.met && "만난 날 · "}사진 {day.photo_count}장
+                          </small>
+                        </span>
+                        <ChevronRight size={18} aria-hidden="true" />
+                      </Link>
+                      <Link
+                        className="icon-button"
+                        aria-label={`${day.date} 일정 보기`}
+                        title="일정 보기"
+                        href={`/?date=${day.date}`}
+                      >
+                        <CalendarDays size={17} aria-hidden="true" />
+                      </Link>
+                    </div>
                     <div className="monthly-day-photos">
                       {(data?.photos || [])
                         .filter((photo) => photo.date === day.date)
                         .map((photo) => (
-                          <Link
+                          <RecordPhotoPreview
                             className="monthly-photo"
-                            aria-label={`${day.date}의 사진 보기`}
+                            photo={photo}
                             key={photo.id}
-                            href={`/memories?date=${day.date}`}
                           >
                             <Image
                               src={`/api/photos/${photo.id}/image?thumbnail=true`}
@@ -131,19 +149,8 @@ export function MonthlyMemories({ initialMonth }: { initialMonth: string }) {
                               height={450}
                               unoptimized
                             />
-                          </Link>
+                          </RecordPhotoPreview>
                         ))}
-                    </div>
-                    <p>
-                      {day.met ? "만난 날" : "만남 표시 없음"} · 사진 {day.photo_count}장
-                    </p>
-                    <div className="calendar-toolbar">
-                      <Link className="text-button" href={`/?date=${day.date}`}>
-                        일정 보기
-                      </Link>
-                      <Link className="text-button" href={`/memories?date=${day.date}`}>
-                        이 날짜의 사진
-                      </Link>
                     </div>
                   </li>
                 ))}
@@ -151,6 +158,12 @@ export function MonthlyMemories({ initialMonth }: { initialMonth: string }) {
             {!data.days.some((day) => day.met || day.photo_count > 0) && (
               <p className="empty-state">이 달에는 아직 남긴 기록이 없어요.</p>
             )}
+            <details className="compact-help">
+              <summary>집계 기준</summary>
+              <p className="settings-hint">
+                직접 만난 날로 표시한 날짜만 세어요. 휴지통·저장 미완료 사진은 제외해요.
+              </p>
+            </details>
           </>
         )}
       </LoadingRegion>

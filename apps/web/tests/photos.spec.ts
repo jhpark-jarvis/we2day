@@ -80,7 +80,7 @@ test("photo preparation preserves allowed references locally and strips original
   await expect(page.getByText("Example · Test Phone 01", { exact: true })).toBeVisible();
   await expect(page.getByText(/2026-10-18 15:42:00/)).toBeVisible();
   await expect(page.getByText(/1,?600 × 960/)).toBeVisible();
-  await expect(page.locator("figcaption")).toContainText("2026-10-10");
+  await expect(page.getByLabel("만난 날짜")).toHaveValue("2026-10-10");
   await page.getByLabel("만난 날짜").fill("1999-12-31");
   await expect(page.getByRole("link", { name: "압축본 내려받기" })).toHaveCount(0);
   await page.getByLabel("만난 날짜").fill("2026-10-10");
@@ -103,6 +103,7 @@ test("photo preparation preserves allowed references locally and strips original
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("photo-preparation.png"), fullPage: true });
   await page.getByRole("button", { name: "선택 해제", exact: true }).click();
+  await expect(page.getByLabel("만난 날짜")).toHaveValue("2026-10-10");
   await expect(
     page.getByRole("img", {
       name: "\uc120\ud0dd\ud55c \uc0ac\uc9c4\uc758 \uc555\ucd95 \ubbf8\ub9ac\ubcf4\uae30",

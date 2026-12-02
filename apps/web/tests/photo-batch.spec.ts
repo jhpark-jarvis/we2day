@@ -80,8 +80,13 @@ test("batch photos keep successes and retry an ambiguous save without duplicates
     ).toContainText("JPEG·PNG·WebP");
     await a.getByRole("button", { name: "bad.jpg 선택 해제", exact: true }).click();
     await a.getByLabel("만난 날짜", { exact: true }).fill("2026-10-25");
-    for (let index = 1; index <= 3; index++)
+    for (let index = 1; index <= 3; index++) {
+      await a
+        .getByLabel(`${index}번째 사진`, { exact: true })
+        .getByText("사진 정보·한마디", { exact: true })
+        .click();
       await a.getByLabel(`${index}번째 사진의 한마디`).fill(`합성 사진 ${index}`);
+    }
     await a.getByRole("button", { name: "사진 업로드 닫기", exact: true }).click();
     await a.getByRole("button", { name: "사진 업로드", exact: true }).click();
     await expect(a.getByLabel("2번째 사진의 한마디")).toHaveValue("합성 사진 2");
@@ -120,16 +125,14 @@ test("batch photos keep successes and retry an ambiguous save without duplicates
     await expect(
       a.getByRole("button", { name: "실패한 사진 다시 저장", exact: true }),
     ).toBeEnabled();
-    await expect(a.getByText("3장 선택 · 2장 저장")).toBeVisible();
+    await expect(a.getByText("2장 완료 · 1장 실패")).toBeVisible();
     await expect(
       a.getByRole("dialog", { name: "사진 업로드", exact: true }).getByRole("alert"),
     ).toContainText("저장 결과를 확인하지 못했어요");
     await expect(a.getByLabel("만난 날짜", { exact: true })).toBeDisabled();
     await expect(a.getByLabel("2번째 사진의 한마디")).toBeDisabled();
     await a.getByRole("button", { name: "실패한 사진 다시 저장", exact: true }).click();
-    await expect(
-      a.getByText("3장을 저장했어요. 창을 닫으면 앨범에서 확인할 수 있어요."),
-    ).toBeVisible();
+    await expect(a.getByText("3장 저장 완료")).toBeVisible();
     expect(sent.map((item) => item.filename)).toEqual([
       "first.jpg",
       "second.jpg",

@@ -1,7 +1,7 @@
 "use client";
-import { Search } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { LoadingRegion } from "@/components/loading-region";
 import Link from "@/components/progress-link";
 import {
@@ -24,6 +24,7 @@ export function RecordSearch({ today }: { today: string }) {
   >(null);
   const [error, setError] = useState(""),
     [pending, setPending] = useState(false);
+  const filters = useRef<HTMLDetailsElement>(null);
   const signature = JSON.stringify({
     kind,
     start_date: start,
@@ -52,6 +53,7 @@ export function RecordSearch({ today }: { today: string }) {
         kind,
         signature,
       });
+      if (filters.current) filters.current.open = false;
     } catch (cause) {
       setError(
         cause instanceof Error && cause.name !== "TimeoutError" && cause.name !== "TypeError"
@@ -64,17 +66,38 @@ export function RecordSearch({ today }: { today: string }) {
   }
   return (
     <LoadingRegion busy={pending} label="기록을 찾는 중">
-      <section className="today-workspace">
-        <p className="settings-hint">
-          같은 공간의 기록을 최대366일씩 찾아요. 회고는 나의 원문과 상대가 공유한 내용만 보여요.
-        </p>
+      <section className="record-results-workspace">
         <form
+          aria-label="기록 검색 조건"
+          onInvalidCapture={(event) => {
+            if (event.target instanceof Node && filters.current?.contains(event.target))
+              filters.current.open = true;
+          }}
           onSubmit={(event) => {
             event.preventDefault();
             void search();
           }}
         >
-          <fieldset className="record-search-fields" disabled={pending}>
+          <fieldset className="search-fields record-search-fields" disabled={pending}>
+            <div className="search-query-row">
+              <label className="auth-field">
+                기록 검색어
+                <input
+                  type="search"
+                  maxLength={100}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              <button
+                className="primary-button"
+                type="submit"
+                aria-label="기록 검색"
+                aria-busy={pending}
+              >
+                <Search size={17} aria-hidden="true" /> 찾기
+              </button>
+            </div>
             <fieldset className="list-view-toggle" aria-label="기록 종류">
               {Object.entries(recordKinds).map(([value, label]) => (
                 <button
@@ -87,93 +110,88 @@ export function RecordSearch({ today }: { today: string }) {
                 </button>
               ))}
             </fieldset>
-            <label>
-              검색 시작일
-              <input
-                type="date"
-                required
-                min="2000-01-01"
-                max="2100-12-31"
-                value={start}
-                onChange={(event) => setStart(event.target.value)}
-              />
-            </label>
-            <label>
-              검색 종료일
-              <input
-                type="date"
-                required
-                min="2000-01-01"
-                max="2100-12-31"
-                value={end}
-                onChange={(event) => setEnd(event.target.value)}
-              />
-            </label>
-            <label>
-              기록 검색어
-              <input
-                maxLength={100}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            {(kind === "plan" || kind === "wish") && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={archived}
-                  onChange={(event) => setArchived(event.target.checked)}
-                />
-                보관한 기록 포함
-              </label>
-            )}
-            <button
-              className="icon-button search-submit"
-              type="submit"
-              aria-label="기록 검색"
-              title="기록 검색"
-              aria-busy={pending}
-            >
-              <Search size={19} aria-hidden="true" />
-            </button>
+            <details ref={filters} className="search-filter">
+              <summary>
+                <span>상세 필터</span>
+                <small>
+                  {start} – {end}
+                </small>
+              </summary>
+              <div className="plan-basics">
+                <label className="auth-field">
+                  검색 시작일
+                  <input
+                    type="date"
+                    required
+                    min="2000-01-01"
+                    max="2100-12-31"
+                    value={start}
+                    onChange={(event) => setStart(event.target.value)}
+                  />
+                </label>
+                <label className="auth-field">
+                  검색 종료일
+                  <input
+                    type="date"
+                    required
+                    min="2000-01-01"
+                    max="2100-12-31"
+                    value={end}
+                    onChange={(event) => setEnd(event.target.value)}
+                  />
+                </label>
+              </div>
+              {(kind === "plan" || kind === "wish") && (
+                <label className="annual-option">
+                  <input
+                    type="checkbox"
+                    checked={archived}
+                    onChange={(event) => setArchived(event.target.checked)}
+                  />
+                  보관한 기록 포함
+                </label>
+              )}
+              <p className="settings-hint">
+                최대 366일 ·{" "}
+                {
+                  {
+                    appointment: "약속 날짜",
+                    plan: "현재 초안 날짜",
+                    report: "회고에 보존한 확정 날짜",
+                    wish: "위시를 만든 한국 날짜",
+                  }[kind]
+                }{" "}
+                기준
+              </p>
+              <p className="settings-hint">회고는 내 원문과 상대가 공유한 내용만 보여요.</p>
+            </details>
           </fieldset>
         </form>
-        <p className="settings-hint">
-          {
-            (
-              {
-                appointment: "약속 날짜",
-                plan: "현재 초안 날짜 · 미확정 변경은 코스에 반영되지 않아요",
-                report: "회고에 보존한 확정 날짜",
-                wish: "위시를 만든 한국 날짜",
-              } as const
-            )[kind]
-          }{" "}
-          기준으로 찾아요.
-        </p>
         {error && <p role="alert">{error}</p>}
         {result && (
           <section aria-label="기록 검색 결과" aria-busy={pending}>
             <h2>{recordKinds[result.kind]} 검색 결과</h2>
-            <p className="settings-hint">
-              마지막 검색 시점의 결과예요. 공유 철회·수정은 다시 검색하면 반영돼요. 원본을 열 때
-              접근 권한을 다시 확인해요.
-            </p>
             {result.signature !== signature && (
               <p role="status">검색 조건이 바뀌었어요. 기록 검색을 눌러 갱신해 주세요.</p>
             )}
             {!result.items.length && <p>조건에 맞는 기록이 없어요.</p>}
             {result.items.map((item) => (
-              <article className="plan-review" key={`${item.id}:${item.visibility || ""}`}>
-                <p className="eyebrow">
-                  {item.date} · {recordStates[item.state] || item.state}
-                </p>
-                <h3>{item.title}</h3>
-                {item.visibility && <p>{recordVisibility[item.visibility]}</p>}
-                <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.excerpt}</p>
-                <Link className="text-button" href={recordHref(result.kind, item)}>
-                  원본 열기 · {item.title}
+              <article className="record-result-row" key={`${item.id}:${item.visibility || ""}`}>
+                <Link
+                  className="record-result-link"
+                  href={recordHref(result.kind, item)}
+                  aria-label={`원본 열기 · ${item.title}`}
+                >
+                  <span>
+                    <strong>{item.title}</strong>
+                    <small>
+                      {item.date} · {recordStates[item.state] || item.state}
+                      {item.visibility ? ` · ${recordVisibility[item.visibility]}` : ""}
+                    </small>
+                  </span>
+                  <ChevronRight size={18} aria-hidden="true" />
                 </Link>
+                {item.excerpt && <p className="record-result-excerpt">{item.excerpt}</p>}
               </article>
             ))}
             {result.next_offset !== null && (

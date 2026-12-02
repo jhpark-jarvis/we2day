@@ -61,38 +61,18 @@ export function RecordExplorer({
   };
   return (
     <div className="record-explorer">
-      {embedded ? (
-        <fieldset className="list-view-toggle record-search-types" aria-label="검색 대상">
-          {Object.entries(kinds).map(([value, label]) => (
-            <button
-              type="button"
-              key={value}
-              aria-pressed={kind === value}
-              onClick={() => select(value as Kind)}
-            >
-              {label}
-            </button>
-          ))}
-        </fieldset>
-      ) : (
-        <div className="auth-field explorer-condition">
-          <label htmlFor="record-target">검색 대상</label>
-          <select
-            id="record-target"
-            value={kind}
-            onChange={(event) => {
-              const next = event.target.value as Kind;
-              if (Object.hasOwn(kinds, next)) select(next);
-            }}
+      <fieldset className="list-view-toggle record-search-types" aria-label="검색 대상">
+        {Object.entries(kinds).map(([value, label]) => (
+          <button
+            type="button"
+            key={value}
+            aria-pressed={kind === value}
+            onClick={() => select(value as Kind)}
           >
-            {Object.entries(kinds).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+            {label}
+          </button>
+        ))}
+      </fieldset>
       {[...new Set([...visited, kind])].map((type) => (
         <div className="explorer-panel" key={type} hidden={kind !== type}>
           {type === "photos" ? (

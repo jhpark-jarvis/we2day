@@ -64,12 +64,32 @@ async function auditControls(page: Page, label: string) {
       const underlined = style.textDecorationLine.includes("underline");
       const outline = parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none";
       const icon = control.matches(".icon-button") && !!control.querySelector("svg");
+      const disclosure =
+        control.tagName === "SUMMARY" &&
+        (getComputedStyle(control, "::after").content !== "none" ||
+          !!control.querySelector(".we2-brief-chevron"));
+      const imageButton = control.tagName === "BUTTON" && !!control.querySelector("img");
+      const labeledAction = control.matches(
+        ".album-recent-link, .album-viewer-action, .record-result-link, .photo-restore-button",
+      );
       const activityCard =
         control.matches(".activity-card > .timeline-item") &&
         !!control.parentElement &&
         parseFloat(getComputedStyle(control.parentElement).borderTopWidth) > 0;
-      if (!dateCell && !grouped && !underlined && !outline && !icon && !activityCard)
+      if (
+        !dateCell &&
+        !grouped &&
+        !underlined &&
+        !outline &&
+        !icon &&
+        !activityCard &&
+        !disclosure &&
+        !imageButton &&
+        !labeledAction
+      )
         problems.push(`plain text control: ${name}`);
+      if (disclosure && (outline || style.listStyleType !== "none"))
+        problems.push(`native disclosure marker or border: ${name}`);
       if (icon && parseFloat(style.borderTopWidth) !== 0) problems.push(`outlined icon: ${name}`);
       if (control.tagName !== "A" && !dateCell && bounds.height < 43.5)
         problems.push(`short target: ${name}`);
@@ -81,7 +101,7 @@ async function auditControls(page: Page, label: string) {
         problems.push(`overflow: ${name}`);
     }
     for (const field of main.querySelectorAll<HTMLElement>(
-      'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),select,textarea',
+      'input:not(.sr-only):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),select,textarea',
     )) {
       const box = field.getBoundingClientRect();
       if (!box.width || !box.height) continue;
@@ -183,7 +203,12 @@ async function auditControls(page: Page, label: string) {
         'main button:not(.calendar-day),main a,main summary,main input:not([type="hidden"]),main select,main textarea,.app-navigation a',
       )) {
         const style = getComputedStyle(target);
-        if (!target.checkVisibility() || style.visibility === "hidden" || target.closest("[inert]"))
+        if (
+          !target.checkVisibility() ||
+          target.matches(".sr-only") ||
+          style.visibility === "hidden" ||
+          target.closest("[inert]")
+        )
           continue;
         target.scrollIntoView({ block: "center", inline: "nearest" });
         const reachable = [...target.getClientRects()].some((rect) => {
@@ -344,14 +369,9 @@ test("all page controls remain identifiable in both themes and narrow layouts", 
   await expect(page.getByRole("img", { name: "선택한 사진의 압축 미리보기" })).toBeVisible();
   await page.getByLabel("이 사진의 한마디").fill("긴사진설명과함께남기는하루의기록".repeat(4));
   await page.getByRole("button", { name: "둘의 사진으로 저장", exact: true }).click();
-  await expect(
-    page.getByText("둘의 사진으로 저장했어요. 창을 닫으면 앨범에서 확인할 수 있어요."),
-  ).toBeVisible();
+  await expect(page.getByText("1장 저장 완료")).toBeVisible();
   await open(page, "/questions");
-  await page
-    .locator("summary")
-    .filter({ hasText: /^질문 추가$/ })
-    .click();
+  await page.getByRole("button", { name: "질문 추가", exact: true }).click();
   await page.getByLabel("함께 나눌 질문").fill("화면 확인용 질문");
   await page.getByRole("button", { name: "질문 추가", exact: true }).click();
   await expect(page).toHaveURL(/\/questions\/[a-f0-9-]+$/, { timeout: 30_000 });

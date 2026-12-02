@@ -110,7 +110,10 @@ test("browser traversal follows inline screens rather than the previously visite
   await expect(page.locator("p[role=alert]")).toContainText("항목을 불러오지 못했어요");
   await expect(page.getByLabel("목록 이름", { exact: true })).toHaveCount(0);
   await open(page, "/memories/search?type=photos");
-  await page.getByLabel("검색 대상", { exact: true }).selectOption("records");
+  await page
+    .getByRole("group", { name: "검색 대상" })
+    .getByRole("button", { name: "기록", exact: true })
+    .click();
   await expect(page).toHaveURL(/type=records/);
   await page
     .getByRole("navigation", { name: "주요 메뉴", exact: true })
@@ -118,7 +121,15 @@ test("browser traversal follows inline screens rather than the previously visite
     .click();
   await expect(page).toHaveURL(/\/together$/);
   await page.goBack();
-  await expect(page.getByLabel("검색 대상", { exact: true })).toHaveValue("records");
+  await expect(
+    page
+      .getByRole("group", { name: "검색 대상" })
+      .getByRole("button", { name: "기록", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await page.reload();
-  await expect(page.getByLabel("검색 대상", { exact: true })).toHaveValue("records");
+  await expect(
+    page
+      .getByRole("group", { name: "검색 대상" })
+      .getByRole("button", { name: "기록", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
 });

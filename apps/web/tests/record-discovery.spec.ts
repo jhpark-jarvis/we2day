@@ -115,27 +115,27 @@ test("record discovery respects sharing and next appointment preserves date-only
       )
         monthlyCancelled++;
     });
-    const target = b.getByLabel("검색 대상", { exact: true });
-    await target.selectOption("photos");
+    const target = b.getByRole("group", { name: "검색 대상", exact: true });
+    await target.getByRole("button", { name: "사진", exact: true }).click();
     await b.getByLabel("사진 한마디 검색어 (선택)", { exact: true }).fill("통합 검색 유지");
     await expect(b.getByRole("heading", { level: 1 })).toHaveCount(1);
-    await expect(target.locator('option[value="routes"]')).toHaveCount(0);
+    await expect(target.getByRole("button", { name: "동선", exact: true })).toHaveCount(0);
     expect(routeReads).toBe(0);
     expect(monthlyReads).toBe(0);
-    await target.selectOption("monthly");
+    await target.getByRole("button", { name: "월간 추억", exact: true }).click();
     await expect(b.getByLabel("선택한 달의 기록 합계")).toBeVisible();
     await b.waitForLoadState("networkidle");
     // Dev Strict Mode may cancel the first mount request before repeating the effect.
     expect(monthlyReads - monthlyCancelled).toBe(1);
     const initialMonthlyReads = monthlyReads;
-    await target.selectOption("records");
+    await target.getByRole("button", { name: "기록", exact: true }).click();
     await expect(b.getByLabel("기록 검색어")).toHaveValue("우리의 작은 산책");
     await expect(results).toContainText("우리의 작은 산책");
-    await target.selectOption("photos");
+    await target.getByRole("button", { name: "사진", exact: true }).click();
     await expect(b.getByLabel("사진 한마디 검색어 (선택)", { exact: true })).toHaveValue(
       "통합 검색 유지",
     );
-    await target.selectOption("monthly");
+    await target.getByRole("button", { name: "월간 추억", exact: true }).click();
     expect(monthlyReads).toBe(initialMonthlyReads);
     await b.getByLabel("돌아볼 월").fill("2000-01");
     await expect(b.getByLabel("돌아볼 월")).toHaveValue("2000-01");
@@ -155,7 +155,7 @@ test("record discovery respects sharing and next appointment preserves date-only
     await expect(b.getByRole("button", { name: "이 달 보기", exact: true })).toBeEnabled();
     await b.unroute("**/api/records/search?month=2000-01");
 
-    await target.selectOption("records");
+    await target.getByRole("button", { name: "기록", exact: true }).click();
     const badMonth = await second.request.get("/api/records/search?month=2000-13");
     expect(badMonth.status()).toBe(422);
     expect(badMonth.headers()["cache-control"]).toContain("no-store");

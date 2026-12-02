@@ -63,9 +63,7 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     await chooseDate(page.getByLabel("만난 날짜", { exact: true }), "2026-10-25");
     await page.getByLabel("이 사진의 한마디", { exact: true }).fill("원래 설명");
     await page.getByRole("button", { name: "둘의 사진으로 저장", exact: true }).click();
-    await expect(
-      page.getByText("둘의 사진으로 저장했어요. 창을 닫으면 앨범에서 확인할 수 있어요."),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("1장 저장 완료")).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "사진 업로드 닫기", exact: true }).click();
     await partner.goto("/memories?date=2026-10-25");
     for (const view of [page, partner])
@@ -111,6 +109,8 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     await page.goto("/memories?date=2026-10-24");
     await expect(page.locator(".shared-photo-card")).toContainText("둘이 고친 설명");
     await page.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
+    await page.getByRole("button", { name: "사진 더보기", exact: true }).click();
+    await page.getByText("휴지통으로 이동", { exact: true }).click();
     await page.getByRole("button", { name: "사진 휴지통으로 이동" }).click();
     await expect(page.locator(".shared-photo-card")).toHaveCount(0);
     await page.goto("/settings/trash");

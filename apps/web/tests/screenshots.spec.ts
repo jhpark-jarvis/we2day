@@ -158,9 +158,7 @@ test("generate public screenshots using disposable synthetic records only", asyn
     });
     await page.getByLabel("이 사진의 한마디").fill("함께 걸었던 가을 오후");
     await page.getByRole("button", { name: "둘의 사진으로 저장", exact: true }).click();
-    await expect(
-      page.getByText("둘의 사진으로 저장했어요. 창을 닫으면 앨범에서 확인할 수 있어요."),
-    ).toBeVisible();
+    await expect(page.getByText("1장 저장 완료")).toBeVisible();
     await page.setViewportSize({ width: 390, height: 1100 });
     await page.goto("/memories?date=2026-10-10");
     await expect(page.getByRole("button", { name: "사진 업로드", exact: true })).toBeVisible();

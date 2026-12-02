@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   Ellipsis,
+  Images,
   ImageUp,
   RefreshCw,
   Search,
@@ -68,6 +69,16 @@ export function PhotoWorkspace({
 }) {
   const [date, setDate] = useState(trash ? "" : today);
   const [availability, setAvailability] = useState<AlbumDates>();
+  const [previousAvailability, setPreviousAvailability] = useState<AlbumDates>();
+  const uploadDialog = useRef<HTMLDialogElement>(null);
+  const uploadTrigger = useRef<HTMLButtonElement>(null);
+  const uploadOpener = useRef<HTMLButtonElement | null>(null);
+  const [uploadOpened, setUploadOpened] = useState(false);
+  const openUpload = (opener: HTMLButtonElement) => {
+    uploadOpener.current = opener;
+    setUploadOpened(true);
+    uploadDialog.current?.showModal();
+  };
   const [selecting, setSelecting] = useState(false);
   const [recordId, setRecordId] = useState("");
   const [items, setItems] = useState<SharedPhoto[]>([]);
@@ -149,12 +160,47 @@ export function PhotoWorkspace({
     setSelecting(false);
     setDate(day);
   };
-  const monthDays = availability?.month === date.slice(0, 7) ? availability.days : [];
+  const albumMonth = date.slice(0, 7);
+  const monthDays = availability?.month === albumMonth ? availability.days : [];
   const recentDays = [...monthDays]
     .sort(
       (a, b) => Number(b.date === date) - Number(a.date === date) || b.date.localeCompare(a.date),
     )
     .slice(0, 4);
+  const emptyAlbum = !trash && !loading && !error && loadedAlbum === album && !items.length;
+  const [year, month] = parseDate(date);
+  const previousMonth =
+    !trash && isSupportedDate(date) && albumMonth !== "2000-01"
+      ? calendarDate(month === 0 ? year - 1 : year, (month + 11) % 12, 1).slice(0, 7)
+      : "";
+  useEffect(() => {
+    if (
+      !browseHref ||
+      !emptyAlbum ||
+      availability?.month !== albumMonth ||
+      monthDays.length ||
+      !previousMonth
+    )
+      return;
+    const request = new AbortController();
+    void fetch(`/api/photos?month=${previousMonth}`, {
+      cache: "no-store",
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
+    })
+      .then(async (response) => {
+        if (response.ok && !request.signal.aborted) {
+          const data = (await response.json()) as AlbumDates;
+          if (!request.signal.aborted) setPreviousAvailability(data);
+        }
+      })
+      .catch(() => {});
+    return () => request.abort();
+  }, [albumMonth, availability?.month, browseHref, emptyAlbum, monthDays.length, previousMonth]);
+  const emptyRecent =
+    recentDays[0] ||
+    (previousAvailability?.month === previousMonth
+      ? [...previousAvailability.days].sort((a, b) => b.date.localeCompare(a.date))[0]
+      : undefined);
   const load = async (day: string, cursor: string | null = null) => {
     active.current?.abort();
     const controller = new AbortController();
@@ -264,14 +310,17 @@ export function PhotoWorkspace({
                 <RecordSearchDialog today={searchToday} names={searchNames} />
               )}
               {!trash && (
-                <PhotoUploadDialog
-                  today={date || today}
-                  canSave={canSave}
-                  onSaved={(day) => {
-                    setDate(day);
-                    setRefresh((value) => value + 1);
-                  }}
-                />
+                <button
+                  ref={uploadTrigger}
+                  type="button"
+                  className="icon-button"
+                  aria-label="사진 업로드"
+                  title="사진 업로드"
+                  aria-haspopup="dialog"
+                  onClick={(event) => openUpload(event.currentTarget)}
+                >
+                  <ImageUp size={21} aria-hidden="true" />
+                </button>
               )}
               {!trash && (
                 <AlbumTools
@@ -388,33 +437,43 @@ export function PhotoWorkspace({
                     visibility: loadedAlbum && loadedAlbum !== album ? "hidden" : undefined,
                   }}
                 >
-                  {!trash && selecting && items.length > 0 && (
-                    <div className="photo-export-toolbar">
+                  {emptyAlbum && (
+                    <div className="record-album-empty">
+                      <Images size={24} aria-hidden="true" />
+                      <p>아직 이 날의 사진이 없어요.</p>
                       <button
-                        aria-busy={exporting}
-                        className="auth-button"
+                        className="primary-button"
                         type="button"
-                        disabled={exporting || selected.length === 0}
-                        onClick={() => void exportSelected()}
+                        aria-haspopup="dialog"
+                        onClick={(event) => openUpload(event.currentTarget)}
                       >
-                        {`선택한 사진 ${selected.length}장 ZIP 내보내기`}
+                        <ImageUp size={17} aria-hidden="true" /> 사진 올리기
                       </button>
-                      <p className="settings-hint">
-                        한 번에 최대20장 · 압축본과 원본 찾기 정보가 포함돼요. 원본 파일과 앱 복원
-                        기능은 포함하지 않아요.
-                      </p>
-                      {exportError && (
-                        <p className="error-message" role="alert">
-                          {exportError}
-                        </p>
+                      {emptyRecent && (
+                        <button
+                          type="button"
+                          className="album-recent-link"
+                          onClick={() => selectDate(emptyRecent.date)}
+                        >
+                          <span>
+                            최근 앨범 · {Number(emptyRecent.date.slice(5, 7))}월{" "}
+                            {Number(emptyRecent.date.slice(8, 10))}일
+                          </span>
+                          <span>
+                            {emptyRecent.count}장 <ChevronRight size={16} aria-hidden="true" />
+                          </span>
+                        </button>
                       )}
                     </div>
                   )}
-                  {!error && items.length === 0 && (
-                    <p className="muted">
-                      {trash
-                        ? "휴지통이 비어 있어요."
-                        : "아직 이 날의 사진이 없어요. 첫 장면을 남겨보세요."}
+                  {trash && !error && !items.length && (
+                    <p className="muted">휴지통이 비어 있어요.</p>
+                  )}
+                  {!trash && items.length > 0 && (
+                    <p className="album-photo-count">
+                      {selecting
+                        ? "최대 20장 · 압축본과 원본 찾기 정보"
+                        : `사진 ${items.length}${after ? "+" : ""}장`}
                     </p>
                   )}
                   <PhotoCollection key={album} carousel={!trash} count={items.length}>
@@ -463,6 +522,39 @@ export function PhotoWorkspace({
                   )}
                 </div>
               </LoadingRegion>
+              {!trash && selecting && items.length > 0 && (
+                <div className="photo-export-toolbar">
+                  {exportError && (
+                    <p className="error-message" role="alert">
+                      {exportError}
+                    </p>
+                  )}
+                  <div className="photo-export-actions">
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={exporting}
+                      onClick={() => {
+                        setSelecting(false);
+                        setSelected([]);
+                        setExportError("");
+                      }}
+                    >
+                      취소
+                    </button>
+                    <button
+                      aria-busy={exporting}
+                      className="primary-button"
+                      type="button"
+                      aria-label={`선택한 사진 ${selected.length}장 ZIP 내보내기`}
+                      disabled={exporting || !selected.length}
+                      onClick={() => void exportSelected()}
+                    >
+                      <Download size={17} aria-hidden="true" /> {selected.length}장 ZIP 받기
+                    </button>
+                  </div>
+                </div>
+              )}
               {afterAlbum}
             </div>
           </div>
@@ -471,10 +563,38 @@ export function PhotoWorkspace({
       {!trash && !canSave && (
         <>
           <div className="calendar-toolbar">
-            <PhotoUploadDialog today={today} canSave={false} onSaved={() => {}} />
+            <button
+              ref={uploadTrigger}
+              type="button"
+              className="icon-button"
+              aria-label="사진 업로드"
+              title="사진 업로드"
+              aria-haspopup="dialog"
+              onClick={(event) => openUpload(event.currentTarget)}
+            >
+              <ImageUp size={21} aria-hidden="true" />
+            </button>
           </div>
           {afterAlbum}
         </>
+      )}
+      {!trash && (
+        <PhotoUploadDialog
+          dialog={uploadDialog}
+          opened={uploadOpened}
+          today={date || today}
+          canSave={canSave}
+          onClose={() =>
+            (uploadOpener.current?.isConnected
+              ? uploadOpener.current
+              : uploadTrigger.current
+            )?.focus({ preventScroll: true })
+          }
+          onSaved={(day) => {
+            setDate(day);
+            setRefresh((value) => value + 1);
+          }}
+        />
       )}
     </>
   );
@@ -649,54 +769,48 @@ function PhotoCollection({
 }
 
 function PhotoUploadDialog({
+  dialog,
+  opened,
   today,
   canSave,
   onSaved,
+  onClose,
 }: {
+  dialog: React.RefObject<HTMLDialogElement | null>;
+  opened: boolean;
   today: string;
   canSave: boolean;
   onSaved: (date: string) => void;
+  onClose: () => void;
 }) {
-  const [opened, setOpened] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      <button
-        ref={trigger}
-        type="button"
-        className="icon-button"
-        aria-label="사진 업로드"
-        title="사진 업로드"
-        aria-haspopup="dialog"
-        onClick={() => {
-          setOpened(true);
-          dialog.current?.showModal();
-        }}
-      >
-        <ImageUp size={21} aria-hidden="true" />
-      </button>
-      <dialog
-        ref={dialog}
-        className="photo-upload-dialog"
-        aria-labelledby="photo-upload-title"
-        onClose={() => trigger.current?.focus()}
-      >
-        <div className="section-heading">
-          <h2 id="photo-upload-title">사진 업로드</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="사진 업로드 닫기"
-            title="닫기"
-            onClick={() => dialog.current?.close()}
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
-        </div>
-        {opened && <PhotoPreparation today={today} canSave={canSave} onSaved={onSaved} />}
-      </dialog>
-    </>
+    <dialog
+      ref={dialog}
+      className="photo-upload-dialog record-photo-panel photo-upload-workspace"
+      aria-labelledby="photo-upload-title"
+      onClose={onClose}
+    >
+      <div className="section-heading">
+        <h2 id="photo-upload-title">사진 업로드</h2>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="사진 업로드 닫기"
+          title="닫기"
+          onClick={() => dialog.current?.close()}
+        >
+          <X size={20} aria-hidden="true" />
+        </button>
+      </div>
+      {opened && (
+        <PhotoPreparation
+          today={today}
+          canSave={canSave}
+          onSaved={onSaved}
+          onViewAlbum={() => dialog.current?.close()}
+        />
+      )}
+    </dialog>
   );
 }
 
@@ -842,8 +956,35 @@ function AlbumDatePicker({
             <ChevronRight size={20} aria-hidden="true" />
           </button>
         </div>
-        <p className="settings-hint">사진이 있는 날짜만 선택할 수 있어요.</p>
         <LoadingRegion busy={loading} label="앨범 날짜를 불러오는 중">
+          {!loading && !error && loadedMonth === month && days.length > 0 && (
+            <section className="album-picker-recent" aria-label="최근 사진 날짜">
+              <h3>최근 사진 날짜</h3>
+              {[...days]
+                .sort((a, b) => b.date.localeCompare(a.date))
+                .slice(0, 3)
+                .map(({ date: day, count: photos }) => (
+                  <button
+                    type="button"
+                    key={day}
+                    className="album-recent-link"
+                    aria-pressed={day === date}
+                    onClick={() => {
+                      onChange(day);
+                      dialog.current?.close();
+                    }}
+                  >
+                    <span>
+                      {Number(day.slice(5, 7))}월 {Number(day.slice(8, 10))}일
+                    </span>
+                    <span>
+                      {photos}장 <ChevronRight size={16} aria-hidden="true" />
+                    </span>
+                  </button>
+                ))}
+            </section>
+          )}
+          <p className="settings-hint">사진이 있는 날짜만 선택할 수 있어요.</p>
           <section
             className="album-calendar"
             aria-label={`${year}년 ${monthIndex + 1}월 사진 날짜`}

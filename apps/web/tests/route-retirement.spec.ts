@@ -31,7 +31,7 @@ test("course entry replaces duplicate route views and preserves all stops and vi
     fullPage: true,
   });
   await page.goto("/memories/search");
-  await expect(page.getByLabel("검색 대상").locator("option")).toHaveText([
+  await expect(page.getByRole("group", { name: "검색 대상" }).getByRole("button")).toHaveText([
     "사진",
     "기록",
     "월간 추억",
