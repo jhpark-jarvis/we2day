@@ -33,6 +33,7 @@ function publicKey(value: string) {
 export function PushSettings() {
   const [config, setConfig] = useState<Configuration | null>(null);
   const [supported, setSupported] = useState(false);
+  const [permission, setPermission] = useState<NotificationPermission>("default");
   const [enabled, setEnabled] = useState(false);
   const [automatic, setAutomatic] = useState(false);
   const [hasSubscription, setHasSubscription] = useState(false);
@@ -54,6 +55,7 @@ export function PushSettings() {
         "PushManager" in window &&
         "Notification" in window;
       setSupported(capable);
+      setPermission(capable ? Notification.permission : "default");
       const response = await fetch("/api/push/config", {
         cache: "no-store",
         signal: AbortSignal.timeout(10_000),
@@ -87,6 +89,7 @@ export function PushSettings() {
     try {
       // Keep the permission request in the direct click handler for iOS.
       const permission = await Notification.requestPermission();
+      setPermission(permission);
       if (permission !== "granted") {
         setNotice("알림을 허용하지 않았어요. 기기 설정에서 권한을 바꾼 뒤 다시 켤 수 있어요.");
         return;
@@ -182,6 +185,8 @@ export function PushSettings() {
       setPending(false);
     }
   }
+  const blocked = permission === "denied";
+  const ready = enabled && permission === "granted";
   return (
     <section className="settings-section account-settings" aria-label="이 기기의 알림">
       <h2>이 기기의 알림</h2>
@@ -189,9 +194,13 @@ export function PushSettings() {
         내가 직접 켠 기기에만 알림을 보내요. 이름·일정 내용은 잠금화면에 표시하지 않아요.
       </p>
       <details className="compact-help">
-        <summary>iPhone 알림 이용 조건</summary>
+        <summary>휴대폰 알림 설정</summary>
         <p className="settings-hint">
           iPhone: HTTPS 주소를 Safari에서 열고 홈 화면에 추가한 뒤, 홈 화면 앱에서 켜 주세요.
+        </p>
+        <p className="settings-hint">
+          Android: Chrome에서 WE2DAY 사이트의 알림을 허용하고, 휴대폰 설정에서 Chrome 또는 설치한
+          WE2DAY 앱의 알림도 켜 주세요.
         </p>
       </details>
       <LoadingRegion busy={pending} label="기기 알림 상태를 확인하는 중">
@@ -199,26 +208,28 @@ export function PushSettings() {
           {config === null
             ? "\u00a0"
             : !supported
-              ? "이 화면에서는 기기 알림을 사용할 수 없어요. HTTPS·홈 화면 앱·브라우저 지원을 확인해 주세요."
-              : !config.configured
-                ? "서버 알림 설정을 준비 중이에요. 아직 기기 권한을 요청하지 않아요."
-                : enabled
-                  ? "이 기기에 등록된 알림이 있어요."
-                  : "이 기기에는 알림이 꺼져 있어요."}
+              ? "이 화면에서는 기기 알림을 사용할 수 없어요. 위의 휴대폰 알림 설정을 확인해 주세요."
+              : blocked
+                ? "이 기기에서 알림을 차단했어요. 브라우저와 휴대폰 설정에서 알림을 허용한 뒤 다시 확인해 주세요."
+                : !config.configured
+                  ? "서버 알림 설정을 준비 중이에요. 아직 기기 권한을 요청하지 않아요."
+                  : ready
+                    ? "이 기기에 등록된 알림이 있어요."
+                    : "이 기기에는 알림이 꺼져 있어요."}
         </p>
         <div className="calendar-toolbar">
           <button
             type="button"
             className="primary-button"
-            disabled={pending || !supported || !config?.configured}
+            disabled={pending || !supported || blocked || !config?.configured}
             onClick={enable}
           >
-            {enabled ? "기기 등록 갱신" : "이 기기에서 알림 켜기"}
+            {ready ? "기기 등록 갱신" : "이 기기에서 알림 켜기"}
           </button>
           <button
             type="button"
             className="text-button"
-            disabled={pending || !supported || !enabled}
+            disabled={pending || !supported || !ready}
             onClick={() => act("test")}
           >
             테스트 알림 보내기
@@ -236,7 +247,7 @@ export function PushSettings() {
             role="switch"
             aria-checked={automatic}
             aria-label="일정·기념일 알림"
-            disabled={pending || !supported || !enabled || !config?.automatic_available}
+            disabled={pending || !supported || !ready || !config?.automatic_available}
             onClick={() => act(automatic ? "automatic_off" : "automatic_on")}
           >
             <span>일정·기념일 알림</span>

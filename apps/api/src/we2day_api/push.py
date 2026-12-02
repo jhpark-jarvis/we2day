@@ -19,7 +19,7 @@ from we2day_api.calendar import Store
 router = APIRouter(tags=["device-push"])
 ENDPOINT = re.compile(
     r"https://(?:web\.push\.apple\.com/[A-Za-z0-9_/-]+"
-    r"|fcm\.googleapis\.com/fcm/send/[A-Za-z0-9_-]+"
+    r"|fcm\.googleapis\.com/(?:fcm/send|wp)/[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?"
     r"|updates\.push\.services\.mozilla\.com/wpush/v2/[A-Za-z0-9_-]+)"
 )
 

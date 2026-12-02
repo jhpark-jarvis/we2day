@@ -13,6 +13,22 @@ from we2day_api import push
 from we2day_api.config import Settings
 
 ENDPOINT = "https://fcm.googleapis.com/fcm/send/synthetic-device"
+CHROME_ENDPOINTS = [
+    "https://fcm.googleapis.com/fcm/send/synthetic-device:APA91-example_token",
+    "https://fcm.googleapis.com/wp/synthetic-device:APA91-example_token",
+]
+INVALID_ENDPOINTS = [
+    "https://127.0.0.1/private",
+    ENDPOINT + "?a=1",
+    ENDPOINT + "#test",
+    ENDPOINT + ":",
+    ENDPOINT + ":token:extra",
+    "https://fcm.googleapis.com/wp/../synthetic-device",
+    "https://fcm.googleapis.com/preprod/wp/synthetic-device",
+    "https://fcm.googleapis.com.evil.test/fcm/send/a",
+    "https://user@web.push.apple.com/a",
+    "https://web.push.apple.com:443/a",
+]
 
 
 def b64(value):
@@ -79,18 +95,31 @@ def test_push_rls_cooldown_revocation_expiry_and_limits(database_url):
     manage(dsn, USERS[0], "register", public=public)
     manage(dsn, USERS[0], "remove_all", public=public)
     assert manage(dsn, USERS[0], "status", public=public)["enabled"] is False
-    for endpoint in ["https://127.0.0.1/private", ENDPOINT + "?secret=1", ENDPOINT + "#test"]:
+    for endpoint in INVALID_ENDPOINTS:
         with pytest.raises(psycopg.Error, match="invalid_push_subscription"):
             manage(dsn, USERS[0], "register", endpoint, public)
     with actor(dsn, None, "anon") as c, pytest.raises(psycopg.errors.InsufficientPrivilege):
         c.execute("select public.manage_push_subscription('remove_all')")
 
 
-def test_push_api_safe_projection_and_disabled_cleanup(upstream, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("endpoint", CHROME_ENDPOINTS)
+def test_chrome_can_register_enable_and_remove_subscription(database_url, endpoint):
+    connect_pair(database_url)
+    public = keys()[1]
+    assert manage(database_url, USERS[0], "register", endpoint, public) == {"enabled": True}
+    assert manage(database_url, USERS[0], "automatic_on", endpoint, public) == {
+        "automatic_enabled": True
+    }
+    assert manage(database_url, USERS[0], "claim", endpoint, public)["endpoint"] == endpoint
+    assert manage(database_url, USERS[0], "remove", endpoint, public) == {"enabled": False}
+
+
+@pytest.mark.parametrize("endpoint", [ENDPOINT, *CHROME_ENDPOINTS])
+def test_push_api_safe_projection_and_disabled_cleanup(upstream, monkeypatch, endpoint):  # noqa: F811
     client, calls, replies = upstream
     assert client.get("/push/config").json() == {"configured": False, "public_key": None}
     assert (
-        client.post("/push/device", json={"action": "test", "endpoint": ENDPOINT}).status_code
+        client.post("/push/device", json={"action": "test", "endpoint": endpoint}).status_code
         == 503
     )
     raw, public = keys()
@@ -98,7 +127,7 @@ def test_push_api_safe_projection_and_disabled_cleanup(upstream, monkeypatch):  
     monkeypatch.setattr(config, "push_enabled", True)
     monkeypatch.setattr(config, "push_private_key", raw)
     monkeypatch.setattr(config, "push_subject", "https://example.com")
-    body = {"action": "register", "endpoint": ENDPOINT, "p256dh": public, "auth": b64(b"a" * 16)}
+    body = {"action": "register", "endpoint": endpoint, "p256dh": public, "auth": b64(b"a" * 16)}
     replies.append((200, {"enabled": True, "auth": "must-not-leak"}))
     result = client.post("/push/device", json=body)
     assert result.json() == {"enabled": True} and "no-store" in result.headers["cache-control"]
@@ -110,15 +139,15 @@ def test_push_api_safe_projection_and_disabled_cleanup(upstream, monkeypatch):  
         ).status_code
         == 413
     )
-    subscription = {"endpoint": ENDPOINT, "keys": {"p256dh": public, "auth": b64(b"a" * 16)}}
+    subscription = {"endpoint": endpoint, "keys": {"p256dh": public, "auth": b64(b"a" * 16)}}
     monkeypatch.setattr(push, "deliver_test", lambda *_: "accepted")
     replies.append((200, subscription))
-    result = client.post("/push/device", json={"action": "test", "endpoint": ENDPOINT})
-    assert result.json() == {"accepted": True} and ENDPOINT not in result.text
+    result = client.post("/push/device", json={"action": "test", "endpoint": endpoint})
+    assert result.json() == {"accepted": True} and endpoint not in result.text
     monkeypatch.setattr(push, "deliver_test", lambda *_: "expired")
     replies.extend([(200, subscription), (200, {"enabled": False})])
     assert (
-        client.post("/push/device", json={"action": "test", "endpoint": ENDPOINT}).status_code
+        client.post("/push/device", json={"action": "test", "endpoint": endpoint}).status_code
         == 409
     )
     # Fresh installations without SQL023 must retain ordinary logout.
@@ -127,7 +156,8 @@ def test_push_api_safe_projection_and_disabled_cleanup(upstream, monkeypatch):  
     assert raw not in result.text
 
 
-def test_push_encryption_transport_restrictions_and_fixed_payload(monkeypatch):
+@pytest.mark.parametrize("endpoint", [ENDPOINT, *CHROME_ENDPOINTS])
+def test_push_encryption_transport_restrictions_and_fixed_payload(monkeypatch, endpoint):
     raw, public = keys()
     config = push.push_configuration(
         Settings(
@@ -147,19 +177,17 @@ def test_push_encryption_transport_restrictions_and_fixed_payload(monkeypatch):
         return response
 
     monkeypatch.setattr(push.RestrictedSession, "post", post)
-    sub = {"endpoint": ENDPOINT, "keys": {"p256dh": public, "auth": b64(b"a" * 16)}}
+    sub = {"endpoint": endpoint, "keys": {"p256dh": public, "auth": b64(b"a" * 16)}}
     assert push.deliver_test(sub, config) == "accepted"
-    assert captured[0][0] == ENDPOINT
+    assert captured[0][0] == endpoint
     encrypted = captured[0][1]
     assert encrypted["data"] != b'{"type": "we2day-test-v1"}'
     assert "authorization" in {key.lower() for key in encrypted["headers"]}
     assert push.deliver_test(sub | {"endpoint": "https://localhost/private"}, config) == "failed"
-    for endpoint in [
-        ENDPOINT + "?a=1",
-        "https://fcm.googleapis.com.evil.test/fcm/send/a",
-        "https://user@web.push.apple.com/a",
-        "https://web.push.apple.com:443/a",
-    ]:
+
+
+def test_push_rejects_invalid_endpoints():
+    for endpoint in INVALID_ENDPOINTS:
         with pytest.raises(ValueError):
             push.validate_endpoint(endpoint)
 

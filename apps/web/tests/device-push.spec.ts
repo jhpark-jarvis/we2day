@@ -17,8 +17,9 @@ test("device push explicit permission, retry, revoke and logout", async ({
     Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
     let sub: object | null = null;
     let permissionRequests = 0;
+    let permission: NotificationPermission = "default";
     const subscription = {
-      endpoint: "https://fcm.googleapis.com/fcm/send/synthetic-ui-device",
+      endpoint: "https://fcm.googleapis.com/wp/synthetic-ui-device:APA91-example_token",
       toJSON: () => ({ keys: { p256dh: "synthetic", auth: "synthetic" } }),
       unsubscribe: async () => {
         sub = null;
@@ -45,13 +46,22 @@ test("device push explicit permission, retry, revoke and logout", async ({
     Object.defineProperty(window, "Notification", {
       configurable: true,
       value: {
+        get permission() {
+          return permission;
+        },
         requestPermission: async () => {
           permissionRequests++;
-          return "granted";
+          permission = "granted";
+          return permission;
         },
       },
     });
     Object.defineProperty(window, "fixturePermissionCount", { get: () => permissionRequests });
+    Object.defineProperty(window, "fixturePushPermission", {
+      set: (value: NotificationPermission) => {
+        permission = value;
+      },
+    });
   });
   let enabled = false,
     fail = true;
@@ -69,6 +79,11 @@ test("device push explicit permission, retry, revoke and logout", async ({
   );
   await page.route("**/api/push/device", async (route) => {
     const body = route.request().postDataJSON();
+    if (body.action === "register") {
+      expect(body.endpoint).toBe(
+        "https://fcm.googleapis.com/wp/synthetic-ui-device:APA91-example_token",
+      );
+    }
     actions.push(body.action);
     if (body.action === "register") enabled = true;
     if (body.action === "remove") enabled = false;
@@ -124,6 +139,14 @@ test("device push explicit permission, retry, revoke and logout", async ({
   await expect(panel.getByRole("status")).toContainText("합성 연결 실패");
   await panel.getByRole("button", { name: "테스트 알림 보내기" }).click();
   await expect(panel.getByRole("status")).toContainText("요청을 수락");
+  await page.evaluate(() => Reflect.set(window, "fixturePushPermission", "denied"));
+  await panel.getByRole("button", { name: "알림 상태 다시 확인" }).click();
+  await expect(panel.getByText("이 기기에서 알림을 차단했어요.", { exact: false })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "테스트 알림 보내기" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "이 기기에서 알림 켜기" })).toBeDisabled();
+  await page.evaluate(() => Reflect.set(window, "fixturePushPermission", "granted"));
+  await panel.getByRole("button", { name: "알림 상태 다시 확인" }).click();
+  await expect(panel.getByRole("button", { name: "테스트 알림 보내기" })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await panel.screenshot({ path: testInfo.outputPath("device-push-mobile.png") });
   enabled = false;
@@ -139,6 +162,8 @@ test("device push explicit permission, retry, revoke and logout", async ({
     "automatic_off",
     "test",
     "test",
+    "status",
+    "status",
     "status",
     "remove",
   ]);
