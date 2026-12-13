@@ -1,6 +1,15 @@
 "use client";
 
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Trash2, X } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  ChevronRight,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { changePlan, deletePlanDraft } from "@/app/actions/plans";
 import { NaverAppHandoff } from "@/components/naver-app-handoff";
@@ -187,7 +196,7 @@ export function PlanWorkspace({
             setDetailCache(plan);
             navigation.select(plan.id);
             setNotice("");
-            load(archived);
+            if (listLoaded) load(archived);
           }
         }}
         onReload={async () => {
@@ -214,18 +223,20 @@ export function PlanWorkspace({
       <div className="calendar-toolbar">
         <button
           type="button"
-          className="primary-button"
+          className="icon-button section-create"
+          title="플랜 만들기"
+          aria-label="플랜 만들기"
           disabled={pending}
           onClick={() => {
             setSeed(null);
             navigation.open(crypto.randomUUID(), true);
           }}
         >
-          플랜 만들기
+          <Plus size={21} aria-hidden="true" />
         </button>
         <ArchiveToggle label="플랜 구분" archived={archived} pending={pending} onChange={load} />
         <RefreshButton label="플랜 새로고침" pending={pending} onClick={() => load(archived)} />
-        <label className="plan-sort">
+        <label className="auth-field plan-sort">
           <span className="sr-only">플랜 정렬</span>
           <select
             aria-label="플랜 정렬"
@@ -263,12 +274,14 @@ export function PlanWorkspace({
               <small>
                 {plan.date} · {summaryLabels[plan.status]}
               </small>
-              <strong>{plan.title}</strong>
+              <strong>
+                {plan.title} <ChevronRight size={16} aria-hidden="true" />
+              </strong>
               <span>
                 {plan.activity_count}개 활동 · {plan.transport || "교통수단 미정"}
               </span>
               <span className="card-action-hint" aria-hidden="true">
-                플랜 열기 ↗
+                열기
               </span>
             </button>
             <button
@@ -428,7 +441,9 @@ function PlanEditor({
     <section className="plan-editor">
       <PageHeading>
         <div>
-          <p className="eyebrow">{plan ? planStatus(plan) : "NEW PLAN"}</p>
+          <p className={plan ? "eyebrow publication-status" : "eyebrow"}>
+            {plan ? planStatus(plan) : "NEW PLAN"}
+          </p>
           <h1>{plan?.content.title || "새 데이트 플랜"}</h1>
         </div>
       </PageHeading>

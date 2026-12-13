@@ -1,11 +1,12 @@
 "use client";
 import { Search } from "lucide-react";
 import Image from "next/image";
-import { useRef, useState, useTransition } from "react";
+import { Fragment, useRef, useState, useTransition } from "react";
 import { searchPhotos } from "@/app/actions/photo-search";
 import { LoadingRegion } from "@/components/loading-region";
 import { RecordPhotoPreview } from "@/components/photo-card";
 import Link from "@/components/progress-link";
+import { rememberAlbumTarget } from "@/lib/album-target";
 import type { PhotoSearchPage, PhotoSearchQuery } from "@/lib/photo-search";
 import { zonedTimestamp } from "@/lib/timezones";
 
@@ -63,7 +64,7 @@ export function PhotoSearch({
         <fieldset className="search-fields" disabled={pending}>
           <div className="search-query-row">
             <div className="auth-field">
-              <label htmlFor="photo-search-text">
+              <label className="sr-only" htmlFor="photo-search-text">
                 {field === "caption"
                   ? "사진 한마디"
                   : field === "filename"
@@ -73,6 +74,13 @@ export function PhotoSearch({
               </label>
               <input
                 id="photo-search-text"
+                placeholder={
+                  field === "caption"
+                    ? "사진 한마디 검색"
+                    : field === "filename"
+                      ? "원래 파일명 검색"
+                      : "기기 정보 검색"
+                }
                 type="search"
                 value={query}
                 maxLength={100}
@@ -85,7 +93,7 @@ export function PhotoSearch({
               aria-label="사진 검색"
               aria-busy={pending}
             >
-              <Search size={17} aria-hidden="true" /> 찾기
+              <Search size={18} aria-hidden="true" />
             </button>
           </div>
           <details ref={filters} className="search-filter">
@@ -160,7 +168,7 @@ export function PhotoSearch({
       )}
       {result && submitted && (
         <section aria-label="사진 검색 결과" aria-busy={pending}>
-          <h2>검색 결과</h2>
+          <h2 className="sr-only">검색 결과</h2>
           <p className="settings-hint search-result-summary">
             <span>이번 페이지 {result.items.length}장</span>
             <span className="sr-only">적용한 상세 필터: </span>
@@ -188,45 +196,64 @@ export function PhotoSearch({
             <p className="empty-state">이 조건에 맞는 사진이 없어요.</p>
           )}
           <div className="photo-search-grid">
-            {result.items.map((photo) => (
-              <article className="photo-search-card" key={photo.id}>
-                <RecordPhotoPreview className="photo-result-preview" photo={photo}>
-                  <Image
-                    src={`/api/photos/${photo.id}/image?thumbnail=true`}
-                    alt={photo.caption || "함께한 날의 사진"}
-                    width={400}
-                    height={300}
-                    unoptimized
-                  />
-                </RecordPhotoPreview>
-                <Link
-                  className="album-result-link"
-                  href={`/memories?date=${photo.date}`}
-                  aria-label={`${photo.date} 앨범 보기`}
-                >
-                  {Number(photo.date.slice(5, 7))}월 {Number(photo.date.slice(8, 10))}일 앨범
-                </Link>
-                <p className="preserve-lines">{photo.caption || "한마디 없는 사진"}</p>
-                <details>
-                  <summary>휴대폰에서 원본 찾기</summary>
-                  <dl className="photo-reference">
-                    <dt>원래 파일명</dt>
-                    <dd>{photo.filename}</dd>
-                    <dt>올린 사람</dt>
-                    <dd>{(photo.uploaded_by_me ? names.mine : names.partner) || "이름 미설정"}</dd>
-                    <dt>올린 시각 (한국)</dt>
-                    <dd>{zonedTimestamp(photo.uploaded_at, "Asia/Seoul")}</dd>
-                    <dt>기기 정보</dt>
-                    <dd>{photo.device || "제공된 정보 없음"}</dd>
-                    <dt>촬영 시각 (파일 참고)</dt>
-                    <dd>{photo.captured_at || "제공된 정보 없음"}</dd>
-                  </dl>
-                  <p className="settings-hint">
-                    파일에 담긴 참고 정보예요. 촬영 시각의 시간대는 확인할 수 없으며, 서버에는
-                    압축본을 보관해요.
-                  </p>
-                </details>
-              </article>
+            {result.items.map((photo, i) => (
+              <Fragment key={photo.id}>
+                {result.items[i - 1]?.date !== photo.date && (
+                  <h3 className="result-day">
+                    {new Intl.DateTimeFormat("ko-KR", {
+                      year: "numeric",
+                      month: "long",
+                      day: "numeric",
+                      weekday: "long",
+                      timeZone: "Asia/Seoul",
+                    }).format(new Date(photo.date))}
+                  </h3>
+                )}
+                <article className="photo-search-card">
+                  <RecordPhotoPreview className="photo-result-preview" photo={photo}>
+                    <Image
+                      src={`/api/photos/${photo.id}/image?thumbnail=true`}
+                      alt={photo.caption || "함께한 날의 사진"}
+                      width={400}
+                      height={300}
+                      unoptimized
+                    />
+                  </RecordPhotoPreview>
+                  <Link
+                    className="album-result-link"
+                    data-album-date={photo.date}
+                    data-photo={photo.id}
+                    onNavigate={() => rememberAlbumTarget(photo.date, photo.id)}
+                    prefetch={false}
+                    href={`/memories?date=${photo.date}`}
+                    aria-label={`${photo.date} 앨범 보기`}
+                  >
+                    <span className="preserve-lines">{photo.caption || "한마디 없는 사진"}</span>
+                    <span aria-hidden="true">↗</span>
+                  </Link>
+                  <details>
+                    <summary>휴대폰에서 원본 찾기</summary>
+                    <dl className="photo-reference">
+                      <dt>원래 파일명</dt>
+                      <dd>{photo.filename}</dd>
+                      <dt>올린 사람</dt>
+                      <dd>
+                        {(photo.uploaded_by_me ? names.mine : names.partner) || "이름 미설정"}
+                      </dd>
+                      <dt>올린 시각 (한국)</dt>
+                      <dd>{zonedTimestamp(photo.uploaded_at, "Asia/Seoul")}</dd>
+                      <dt>기기 정보</dt>
+                      <dd>{photo.device || "제공된 정보 없음"}</dd>
+                      <dt>촬영 시각 (파일 참고)</dt>
+                      <dd>{photo.captured_at || "제공된 정보 없음"}</dd>
+                    </dl>
+                    <p className="settings-hint">
+                      파일에 담긴 참고 정보예요. 촬영 시각의 시간대는 확인할 수 없으며, 서버에는
+                      압축본을 보관해요.
+                    </p>
+                  </details>
+                </article>
+              </Fragment>
             ))}
           </div>
           <div className="calendar-toolbar">

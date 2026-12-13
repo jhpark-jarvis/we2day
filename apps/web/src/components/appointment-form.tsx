@@ -81,26 +81,6 @@ export function AppointmentForm({
           </label>
         </fieldset>
       )}
-      {!appointment && !personal && (
-        <div className="note-panel">
-          <p>여러 장소를 방문하는 데이트인가요?</p>
-          <Link className="text-button" href={`/plans?date=${fields.date}&new=1`}>
-            코스 등록
-          </Link>
-          <p className="settings-hint">
-            방문 순서와 운전 목적지를 미리 정하고, 확정하면 달력 약속도 함께 생겨요.
-          </p>
-        </div>
-      )}
-      {!personal && (
-        <PlaceSearch
-          initialQuery={fields.place}
-          onSelect={(place) => {
-            change("place", place);
-            document.getElementById("appointment-place")?.focus();
-          }}
-        />
-      )}
       <form action={action} className="username-login">
         <input type="hidden" name="kind" value={kind} />
         <input type="hidden" name="id" value={appointment?.id || ""} />
@@ -144,7 +124,17 @@ export function AppointmentForm({
         </div>
         {!personal ? (
           <div className="auth-field">
-            <label htmlFor="appointment-place">만날 장소 (선택)</label>
+            <PlaceSearch
+              compact
+              initialQuery={fields.place}
+              onSelect={(place) => {
+                change("place", place);
+                document.getElementById("appointment-place")?.focus();
+              }}
+            >
+              <label htmlFor="appointment-place">만날 장소 (선택)</label>
+            </PlaceSearch>
+
             <input
               id="appointment-place"
               name="place"
@@ -167,6 +157,14 @@ export function AppointmentForm({
             onChange={(event) => change("note", event.target.value)}
           />
         </div>
+        {!appointment && !personal && (
+          <div className="note-panel">
+            <Link className="text-button" href={`/plans?date=${fields.date}&new=1`}>
+              코스 등록
+            </Link>
+            <p className="settings-hint">여러 곳을 들른다면 코스를 만들어 확정해요.</p>
+          </div>
+        )}
         {state.error && (
           <p className="error-message" role="alert">
             {state.error}

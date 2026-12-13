@@ -1,5 +1,8 @@
 import { expect, type Page, test } from "@playwright/test";
 
+// Keep page.route in control of simulated pagination and network failures.
+test.use({ serviceWorkers: "block" });
+
 test("photo reference search shares active photos and preserves conditions after network failure", async ({
   page,
   browser,
@@ -8,6 +11,7 @@ test("photo reference search shares active photos and preserves conditions after
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const partnerContext = await browser.newContext({
+    serviceWorkers: "block",
     baseURL: "http://127.0.0.1:3100",
     viewport: { width: 390, height: 844 },
   });
@@ -68,6 +72,8 @@ test("photo reference search shares active photos and preserves conditions after
     }
     await page.getByRole("button", { name: "6장 함께 저장", exact: true }).click();
     await expect(page.getByText("6장 저장 완료")).toBeVisible({ timeout: 30_000 });
+    await checkLaterPage(page);
+    await checkLaterPage(page, true);
     for (const view of [page, partner]) {
       await open(view, "/memories/search");
       await view.getByText("상세 필터", { exact: true }).click();
@@ -204,4 +210,71 @@ async function open(page: Page, url: string) {
   await page.waitForLoadState("networkidle");
   await page.goto(url);
   await page.waitForLoadState("networkidle");
+}
+
+// Use the real search result and its image, but place it on the second page.
+// The page boundary deliberately overlaps to exercise concurrent list changes.
+async function checkLaterPage(page: Page, repeatCursor = false) {
+  const url = "/api/photos?date=2026-10-24";
+  const album = await (await page.request.get(url)).json();
+  const target = album.items.find((p: { caption: string }) => p.caption === "합성 산책 100%");
+  expect(target).toBeTruthy();
+  const first = Array.from({ length: 50 }, (_, i) => ({
+    ...target,
+    id: `33333333-3333-4333-8333-${String(i).padStart(12, "0")}`,
+    caption: `앞 페이지 ${i}`,
+  }));
+  const cursor = first[49].id;
+  const route = `**${url}*`;
+  const calls: (string | null)[] = [];
+  await open(page, "/memories?date=2026-10-23");
+  const images = "**/api/photos/33333333-3333-4333-8333-*/image*";
+  const thumb = await page.request.get(`/api/photos/${target.id}/image?thumbnail=true`);
+  expect(thumb.ok()).toBeTruthy();
+  await page.route(images, (request) => request.fulfill({ response: thumb }));
+  await page.route(route, async (request) => {
+    const after = new URL(request.request().url()).searchParams.get("after");
+    calls.push(after);
+    await request.fulfill({
+      json: after
+        ? repeatCursor
+          ? { items: [first[49]], next_after: cursor }
+          : { items: [first[49], target], next_after: null }
+        : { items: first, next_after: cursor },
+    });
+  });
+  try {
+    await page.getByRole("button", { name: "기록 검색", exact: true }).click();
+    const search = page.getByRole("dialog", { name: "기록 검색" });
+    await search.getByText("상세 필터", { exact: true }).click();
+    await search.getByLabel("시작 날짜", { exact: true }).fill("2026-10-01");
+    await search.getByLabel("마지막 날짜", { exact: true }).fill("2026-10-31");
+    const query = search.getByLabel("사진 한마디 검색어 (선택)");
+    await query.fill("100%");
+    await search.getByRole("button", { name: "사진 검색", exact: true }).click();
+    await search.locator(`[data-photo="${target.id}"]`).click();
+    if (repeatCursor) {
+      await expect(page.getByText("사진 목록이 변경됐어요. 새로고침해 주세요.")).toBeVisible();
+      expect(calls).toEqual([null, cursor]);
+      return;
+    }
+    await expect(page.locator(".album-current")).toContainText("51 / 51");
+    const openPhoto = page
+      .getByRole("button", { name: "사진 크게 보기", exact: true })
+      .and(page.getByTitle(target.caption, { exact: true }));
+    await expect(openPhoto).toBeFocused();
+    await openPhoto.click();
+    await page.getByRole("button", { name: "사진 크게 보기 닫기" }).click();
+    await expect(page.locator(".album-current")).toContainText(target.caption);
+    await expect(openPhoto).toBeFocused();
+    expect(calls).toEqual([null, cursor]);
+    await page.goBack();
+    await expect(search).toBeVisible();
+    await expect(query).toHaveValue("100%");
+    await search.getByRole("button", { name: "기록 검색 닫기" }).click();
+    await expect(search).not.toBeVisible();
+  } finally {
+    await page.unroute(route);
+    await page.unroute(images);
+  }
 }

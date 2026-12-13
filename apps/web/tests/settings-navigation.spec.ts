@@ -7,11 +7,16 @@ test("unexpected rendering failure keeps navigation and retries without disclosi
     const original = window.matchMedia.bind(window);
     let failed = false;
     window.matchMedia = (query) => {
+      const media = original(query);
+      // The push panel also checks standalone mode, and recovers locally. Exercise the
+      // page boundary specifically when the app settings panel subscribes to changes.
       if (!failed && query === "(display-mode: standalone)") {
-        failed = true;
-        throw new Error("synthetic-private-render-error");
+        media.addEventListener = () => {
+          failed = true;
+          throw new Error("synthetic-private-render-error");
+        };
       }
-      return original(query);
+      return media;
     };
   });
   await page.goto("/settings");
@@ -42,7 +47,7 @@ test("settings separates feature links and reflects the confirmed account", asyn
     await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0);
   }
   await account.getByRole("link", { name: "로그인", exact: true }).click();
-  await page.getByLabel("아이디", { exact: true }).fill("member");
+  await page.getByLabel("아이디", { exact: true }).fill("settings_audit");
   await page.getByLabel("비밀번호", { exact: true }).fill("fixture-password");
   await page.getByRole("button", { name: "로그인", exact: true }).click();
   await expect(page).toHaveURL(/\/account$/);
@@ -63,6 +68,12 @@ test("settings separates feature links and reflects the confirmed account", asyn
     path: testInfo.outputPath("settings-account-mobile.png"),
     fullPage: true,
   });
+  await page.goto("/memories");
+  const records = page.getByRole("main");
+  await expect(records.getByRole("link", { name: "기록 검색", exact: true })).toHaveAttribute(
+    "href",
+    "/memories/search",
+  );
   await page.goto("/couple");
   await page.getByRole("button", { name: "새 공간 만들기", exact: true }).click();
   await expect(page.getByRole("button", { name: "초대 코드 만들기", exact: true })).toBeVisible();
@@ -110,11 +121,14 @@ test("settings separates feature links and reflects the confirmed account", asyn
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(navigation.getByRole("link", { name: "함께", exact: true })).toBeVisible();
   await page.goto("/memories");
-  const records = page.getByRole("main");
-  await expect(records.getByRole("link", { name: "기록 검색", exact: true })).toHaveCount(1);
-  await records.getByRole("link", { name: "기록 검색", exact: true }).click();
-  await expect(page).toHaveURL(/\/memories\/search$/);
-  await expect(page.getByLabel("검색 대상", { exact: true })).toBeVisible();
+  const recordSearch = records.getByRole("button", { name: "기록 검색", exact: true });
+  await recordSearch.click();
+  const searchDialog = page.getByRole("dialog", { name: "기록 검색", exact: true });
+  await expect(searchDialog.getByLabel("검색 대상", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/memories$/);
+  await searchDialog.getByRole("button", { name: "기록 검색 닫기" }).click();
+  await expect(searchDialog).not.toBeVisible();
+  await expect(recordSearch).toBeFocused();
   await navigation.getByRole("link", { name: "설정", exact: true }).click();
   await page.getByRole("link", { name: "기록 내보내기", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/export$/);

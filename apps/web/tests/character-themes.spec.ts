@@ -16,6 +16,7 @@ test("four character themes persist, remain legible and retain compact navigatio
 }, info) => {
   test.setTimeout(120_000);
   await page.goto("/settings");
+  await page.locator(".theme-fold summary").click();
   const choices = page.getByRole("group", { name: "화면 테마", exact: true });
   await expect(choices.getByRole("button")).toHaveCount(6);
   await page.setViewportSize({ width: 320, height: 852 });
@@ -23,6 +24,7 @@ test("four character themes persist, remain legible and retain compact navigatio
   await page.setViewportSize({ width: 393, height: 852 });
   for (const [value, name] of characters) {
     await page.goto("/settings");
+    await page.locator(".theme-fold summary").click();
     const saved = page.waitForResponse(
       (response) => response.request().method() === "POST" && response.url().endsWith("/settings"),
     );
@@ -88,6 +90,7 @@ test("four character themes persist, remain legible and retain compact navigatio
     await page.screenshot({ path: info.outputPath(`${value}-calendar.png`), fullPage: true });
   }
   await page.goto("/settings");
+  await page.locator(".theme-fold summary").click();
   await page.setViewportSize({ width: 1280, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("themes-desktop.png"), fullPage: true });

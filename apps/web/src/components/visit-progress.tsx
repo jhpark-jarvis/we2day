@@ -1,5 +1,5 @@
 "use client";
-import { Check, ListRestart, Route, SkipForward } from "lucide-react";
+import { Check, ListRestart, Route } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState, useTransition } from "react";
 import { LoadingRegion } from "@/components/loading-region";
@@ -177,6 +177,30 @@ export function VisitProgressPanel({
             같은 변경 다시 시도
           </button>
         )}
+        {!expanded && content && selectedContent && (
+          <div className="active-stop">
+            <div className="active-stop-meta">
+              <span>
+                {selectedActivity + 1} / {content.activities.length} ·{" "}
+                {content.activities[selectedActivity]?.time || "시간 미정"}
+              </span>
+              {loaded && <strong>{visitLabels[states[selectedActivity]]}</strong>}
+            </div>
+            <h3>{content.activities[selectedActivity]?.title}</h3>
+            <p>{content.activities[selectedActivity]?.place}</p>
+            {selectedContent}
+          </div>
+        )}
+        {!expanded && (
+          <div className="stop-count">
+            <strong>방문 순서</strong>
+            {loaded && (
+              <span>
+                완료 {states.filter((v) => v === "visited").length} / {states.length}
+              </span>
+            )}
+          </div>
+        )}
         <ol className={expanded ? "course-timeline" : "day-timeline"}>
           {content?.activities.map((activity, index) => (
             <li
@@ -237,39 +261,29 @@ export function VisitProgressPanel({
                     </small>
                   </button>
                 )}
-                {!expanded && selectedActivity === index && selectedContent}
-                <div className="activity-progress">
-                  <span className="visit-state">
-                    {loaded ? visitLabels[states[index]] : error ? "확인 필요" : "확인 중"}
-                  </span>
-                  <fieldset className="visit-actions" aria-label={`${activity.title} 방문 상태`}>
-                    {(["visited", "skipped"] as const).map((state) => {
-                      const active = loaded && states[index] === state;
-                      const Icon = state === "visited" ? Check : SkipForward;
-                      return (
-                        <button
-                          type="button"
-                          className="icon-button visit-action"
-                          key={state}
-                          aria-label={visitLabels[state]}
-                          title={`${visitLabels[state]}${active ? " 취소" : ""}`}
-                          aria-pressed={active}
-                          disabled={pending || !writable || !!attempt}
-                          onClick={() => choose(index, active ? "planned" : state)}
-                        >
-                          <Icon size={20} aria-hidden="true" />
-                        </button>
-                      );
-                    })}
-                  </fieldset>
-                </div>
+
+                <label className="visit-choice">
+                  <span className="sr-only">{activity.title} 방문 상태</span>
+                  <select
+                    aria-label={`${activity.title} 방문 상태`}
+                    value={loaded ? states[index] : ""}
+                    data-state={loaded ? states[index] : ""}
+                    disabled={!loaded || pending || !writable || !!attempt}
+                    onChange={(e) => choose(index, e.currentTarget.value as VisitState)}
+                  >
+                    {!loaded && <option value="">{error ? "확인 필요" : "확인 중"}</option>}
+                    {(["planned", "visited", "skipped"] as const).map((state) => (
+                      <option key={state} value={state}>
+                        {visitLabels[state]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
             </li>
           ))}
         </ol>
-        <p className="settings-hint">
-          완료·건너뜀은 다시 누르면 취소돼요. 만난 날은 별도로 기록해요.
-        </p>
+        <p className="settings-hint">방문 상태는 예정으로 되돌릴 수 있어요.</p>
       </section>
     </LoadingRegion>
   );

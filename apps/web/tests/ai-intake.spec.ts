@@ -2,6 +2,18 @@ import { expect, test } from "@playwright/test";
 import type { PlanningBrief } from "../src/lib/ai-intake";
 import type { PlanContent } from "../src/lib/plans";
 
+test.use({ serviceWorkers: "block" });
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    if ("serviceWorker" in navigator) {
+      // WebKit can let a worker handle fetches before Playwright's fixture routes.
+      navigator.serviceWorker.register = async () => {
+        throw new Error("Service worker disabled for chat fixtures");
+      };
+    }
+  });
+});
+
 test("saved shared schedule replies and followup dates display without creating a course", async ({
   page,
 }) => {
@@ -51,6 +63,8 @@ test("related candidates disclose uncertainty and require an explicit choice", a
   await page.route("**/api/ai/planner**", async (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: [] });
     posts.push(route.request().postDataJSON());
+    if (posts.length === 2)
+      return route.fulfill({ status: 503, json: { error: "합성 선택 실패" } });
     return route.fulfill({
       json: {
         reply: "관련 업종의 후보예요. 요청한 메뉴는 확인해 주세요.",
@@ -86,6 +100,12 @@ test("related candidates disclose uncertainty and require an explicit choice", a
   expect(posts[1].chosen_places).toEqual([
     { title: "공공 식당", address: "서울 성수동", destination: "공공 식당 (서울 성수동)" },
   ]);
+  const chat = page.getByRole("region", { name: "위투 AI 대화", exact: true });
+  await expect(chat.getByRole("alert")).toContainText("합성 선택 실패");
+  await page.getByLabel("위투 AI에게 보낼 내용", { exact: true }).fill("조건만 알려줘");
+  await page.getByRole("button", { name: "메시지 전송", exact: true }).click();
+  await expect.poll(() => posts.length).toBe(3);
+  expect(posts[2].chosen_places).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
@@ -335,10 +355,12 @@ test("real BFF streams progress before a final card response and keeps failures 
   await dialog.getByRole("button", { name: "장소 후보 닫기", exact: true }).click();
   await expect(input).toHaveValue("후보 선택과 별개인 미전송 입력");
   if (initialViewport) await page.setViewportSize(initialViewport);
-  for (const mode of ["실패", "선택오류", "끊김", "중단"]) {
+  for (const mode of ["실패", "선택오류", "형식오류", "끊김", "중단"]) {
     await input.fill(`합성 SSE ${mode}`);
     await input.press("Enter");
     await expect(page.getByRole("status")).toContainText("네이버에서 장소 후보를 검색하고 있어요.");
+    const caseState = `http://127.0.0.1:8101/fixture/state?case=${mode}`;
+    const firstRequest = await (await request.get(caseState)).json();
     if (mode === "중단") await page.getByRole("button", { name: "요청 중단", exact: true }).click();
     else await request.post(`http://127.0.0.1:8101/fixture/finish?case=${mode}`);
     await expect(page.locator(".we2-status [role=alert]")).toContainText(
@@ -346,13 +368,15 @@ test("real BFF streams progress before a final card response and keeps failures 
         ? "오래 걸려 중단"
         : mode === "선택오류"
           ? "요청을 처리하지 못했어요"
-          : mode === "끊김"
-            ? "연결이 끊겼어요"
-            : "요청을 중단했어요",
+          : mode === "형식오류"
+            ? "답변을 확인하지 못했어요"
+            : mode === "끊김"
+              ? "연결이 끊겼어요"
+              : "요청을 중단했어요",
     );
     await expect(input).toHaveValue(`합성 SSE ${mode}`);
     await expect(page.getByRole("button", { name: "메시지 다시 전송", exact: true })).toBeEnabled();
-    if (mode === "선택오류") {
+    if (mode === "선택오류" || mode === "형식오류") {
       const alert = page.locator(".we2-status [role=alert]");
       expect(await alert.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(
         true,
@@ -361,8 +385,17 @@ test("real BFF streams progress before a final card response and keeps failures 
       await page.screenshot({ path: testInfo.outputPath("selection-failure.png") });
       await page.getByRole("button", { name: "메시지 다시 전송", exact: true }).click();
       await expect(page.getByRole("status")).toContainText("네이버에서 장소 후보를 검색");
+      if (mode === "형식오류") {
+        expect(firstRequest.request_id).toBeTruthy();
+        expect((await (await request.get(caseState)).json()).request_id).toBe(
+          firstRequest.request_id,
+        );
+        await expect(page.getByText("표시하면 안 되는 응답")).toHaveCount(0);
+      }
       await request.post(`http://127.0.0.1:8101/fixture/finish?case=${mode}`);
-      await expect(page.locator(".we2-status [role=alert]")).toContainText("처리하지 못했어요");
+      await expect(page.locator(".we2-status [role=alert]")).toContainText(
+        mode === "형식오류" ? "답변을 확인하지 못했어요" : "처리하지 못했어요",
+      );
       await expect(input).toHaveValue(`합성 SSE ${mode}`);
     }
     await expect

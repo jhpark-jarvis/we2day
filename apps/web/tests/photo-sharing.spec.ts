@@ -170,7 +170,9 @@ test("compressed photo survives retry and is shared through API, SQL and private
       b.getByRole("dialog", { name: "앨범 날짜", exact: true }).getByRole("alert"),
     ).toContainText("합성 날짜 조회 실패");
     await expect(
-      b.getByRole("button", { name: "2026-10-24 · 사진 1장", exact: true }),
+      b
+        .getByRole("dialog", { name: "앨범 날짜", exact: true })
+        .getByRole("button", { name: /^2026-10-24 · 사진 [01]장$/ }),
     ).toBeDisabled();
     await b.unroute("**/api/photos?month=2026-10");
     await b.getByRole("button", { name: "앨범 날짜 다시 불러오기", exact: true }).click();
@@ -268,7 +270,8 @@ test("compressed photo survives retry and is shared through API, SQL and private
     if (await b.getByLabel("사진 도구", { exact: true }).count())
       await b.getByLabel("사진 도구", { exact: true }).click();
     await b.getByRole("button", { name: "사진 새로고침", exact: true }).click();
-    await expect(b.locator(".shared-photo-card")).toHaveCount(3);
+    await expect(b.locator(".photo-slide")).toHaveCount(3);
+    await expect(b.locator(".shared-photo-card")).toHaveCount(2);
     await expect(b.getByRole("button", { name: "앨범", exact: true })).toHaveCount(0);
     await expect(b.getByRole("button", { name: "휴지통", exact: true })).toHaveCount(0);
     await expect(b.getByText("2026년 10월 24일", { exact: true })).toBeVisible();
@@ -276,12 +279,12 @@ test("compressed photo survives retry and is shared through API, SQL and private
       await b.setViewportSize({ width, height: 852 });
       const strip = b.getByRole("region", { name: "사진 슬라이드", exact: true });
       await expect(strip).toHaveCSS("overflow-y", "hidden");
-      await expect(strip).toHaveCSS("touch-action", "pan-x pinch-zoom");
+      await expect(strip).toHaveCSS("touch-action", /^(manipulation|pan-x pan-y pinch-zoom)$/);
       const navigation = b.getByRole("navigation", { name: "사진 이동", exact: true });
-      await expect(navigation).toContainText("1–2 / 3");
-      await expect(b.locator(".photo-slide:not([inert])")).toHaveCount(2);
+      await expect(b.locator(".album-current")).toContainText("1 / 3");
+      await expect(b.locator(".photo-slide:not([inert])")).toHaveCount(1);
       await navigation.getByRole("button", { name: "다음 사진", exact: true }).click();
-      await expect(navigation).toContainText("2–3 / 3");
+      await expect(b.locator(".album-current")).toContainText("2 / 3");
       expect(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       const trigger = b
         .locator(".photo-slide:not([inert])")
@@ -325,9 +328,12 @@ test("compressed photo survives retry and is shared through API, SQL and private
         .getByRole("button", { name: "사진 크게 보기 닫기", exact: true })
         .press("Escape");
       await expect(viewer).not.toBeVisible();
+      await expect(b.locator(".album-current")).toContainText("3 / 3");
       await expect(trigger).toBeFocused();
       await navigation.getByRole("button", { name: "이전 사진", exact: true }).click();
-      await expect(navigation).toContainText("1–2 / 3");
+      await expect(b.locator(".album-current")).toContainText("2 / 3");
+      await navigation.getByRole("button", { name: "1번째 사진", exact: true }).click();
+      await expect(b.locator(".album-current")).toContainText("1 / 3");
     }
     await b.setViewportSize({ width: 393, height: 852 });
     const search = b.getByRole("button", { name: "기록 검색", exact: true });

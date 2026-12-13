@@ -68,7 +68,9 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     await partner.goto("/memories?date=2026-10-25");
     for (const view of [page, partner])
       await view.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
-    const download = page.getByRole("link", { name: "저장된 압축본 내려받기" });
+    const download = page
+      .getByRole("dialog", { name: "사진 크게 보기", exact: true })
+      .getByRole("link", { name: "저장된 압축본 내려받기" });
     const href = await download.getAttribute("href");
     if (!href) throw new Error("Missing download URL");
     const original = await (await page.request.get(href)).body();
@@ -111,7 +113,7 @@ test("shared photo edits move albums, preserve files and reject stale changes", 
     await page.getByRole("button", { name: "사진 크게 보기", exact: true }).click();
     await page.getByRole("button", { name: "사진 더보기", exact: true }).click();
     await page.getByText("휴지통으로 이동", { exact: true }).click();
-    await page.getByRole("button", { name: "사진 휴지통으로 이동" }).click();
+    await page.getByRole("button", { name: "사진 휴지통으로 이동", exact: true }).click();
     await expect(page.locator(".shared-photo-card")).toHaveCount(0);
     await page.goto("/settings/trash");
     await expect(page.locator(".shared-photo-card")).toBeVisible();

@@ -12,6 +12,7 @@ import {
   MapPin,
   NotebookPen,
   Pencil,
+  Plus,
   RefreshCw,
   Route,
   Trash2,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -31,15 +33,18 @@ import {
 import { deletePersonalAppointment } from "@/app/actions/appointments";
 import { LoadingRegion } from "@/components/loading-region";
 import { LocalAppointmentTime } from "@/components/local-appointment-time";
+import { NextAppointment } from "@/components/next-appointment";
 import { PageHeading } from "@/components/page-heading";
 import { PhotoStory } from "@/components/photo-story";
 import Link from "@/components/progress-link";
 import { We2AiIcon } from "@/components/we2-ai-icon";
+import { Wordmark } from "@/components/wordmark";
 import { calendarDate, daysInMonth, isSupportedDate, parseDate } from "@/lib/calendar";
 import type { MeetingDay } from "@/lib/meetings";
 import { usePageHistory } from "@/lib/page-history";
 import type { Appointment } from "@/lib/shared-calendar";
 import type { TimezoneView } from "@/lib/timezones";
+import type { NextAppointment as Upcoming } from "@/lib/upcoming";
 
 const AppointmentCourse = dynamic(() =>
   import("@/components/appointment-course").then((module) => module.AppointmentCourse),
@@ -62,6 +67,37 @@ const PlaceSearch = dynamic(() =>
 );
 
 const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
+// Cached scripts can hydrate only after the streamed month finishes in WebKit.
+// This static, grid-local listener handles only date buttons until React takes over.
+const earlySelection = `(() => {
+  const root = document.currentScript.parentElement;
+  const grid = root.querySelector(".calendar-days");
+  const heading = root.querySelector(".agenda-date-heading h2");
+  const weekdays = root.querySelector(".weekdays").children;
+  function select(event) {
+    const day = event.target.closest("button[data-date]");
+    if (!day || !grid.contains(day)) return;
+    const previous = grid.querySelector('[aria-pressed="true"]');
+    grid.earlyDate = day.dataset.date;
+    if (previous === day) return;
+    day.setAttribute("aria-describedby", previous.getAttribute("aria-describedby"));
+    previous.removeAttribute("aria-describedby");
+    previous.setAttribute("aria-pressed", "false");
+    previous.tabIndex = -1;
+    day.setAttribute("aria-pressed", "true");
+    day.tabIndex = 0;
+    heading.firstChild.nodeValue = day.getAttribute("aria-label") + " ";
+    heading.lastElementChild.textContent = weekdays[new Date(grid.earlyDate).getUTCDay()].textContent + "요일";
+  }
+  grid.addEventListener("click", select);
+  grid.endEarlySelection = () => grid.removeEventListener("click", select);
+})();`;
+
+type CalendarGrid = HTMLDivElement & {
+  earlyDate?: string;
+  endEarlySelection?: () => void;
+};
+
 const examples = [
   {
     id: "walk",
@@ -102,33 +138,70 @@ type CalendarEvent = (typeof examples)[number] & {
   created_by?: string;
 };
 
-export function CalendarWorkspace({
-  today,
-  preview = false,
-  status = "guest",
-  memberCount,
-  initialEvents = [],
-  initialError = "",
-  initialDate,
-  zones = null,
-  participantNames = [],
-  userId = null,
-  names = {},
-  site = "",
-}: {
-  today: string;
-  preview?: boolean;
-  status?: "ready" | "guest" | "unlinked" | "unavailable";
+export type CalendarData = {
+  anniversary?: ReactNode;
+  nextAppointment?: Upcoming | null;
+  nextError?: string;
+  status: "ready" | "guest" | "unlinked" | "unavailable";
   memberCount?: number;
   initialEvents?: Appointment[];
   initialError?: string;
-  initialDate?: string;
   zones?: TimezoneView | null;
   participantNames?: string[];
   userId?: string | null;
   names?: Record<string, string>;
+};
+
+export function CalendarWorkspace({
+  today,
+  initialDate,
+  preview = false,
+  site = "",
+  initial,
+  pending,
+}: {
+  today: string;
+  initialDate?: string;
+  preview?: boolean;
   site?: string;
+  initial?: CalendarData;
+  pending?: Promise<CalendarData>;
 }) {
+  // Keep date selection, keyboard focus and history alive while the month streams in.
+  const [resolved, setResolved] = useState<CalendarData>();
+  useEffect(() => {
+    if (!pending) return;
+    let active = true;
+    pending.then(
+      (result) => {
+        if (active) setResolved(result);
+      },
+      () => {
+        if (active)
+          setResolved({
+            status: "unavailable",
+            initialError: "일정을 불러오지 못했어요. 다시 시도해 주세요.",
+          });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [pending]);
+  const {
+    anniversary,
+    nextAppointment,
+    nextError,
+    memberCount,
+    initialEvents = [],
+    initialError = "",
+    zones = null,
+    participantNames = [],
+    userId = null,
+    names = {},
+    status = "guest",
+  } = (pending ? resolved : initial) ?? {};
+  const waiting = !!pending && !resolved;
   const [view, pushView, replaceView, backView] = usePageHistory(
     "calendar",
     {
@@ -139,7 +212,15 @@ export function CalendarWorkspace({
     },
     (v) => isSupportedDate(v.date),
   );
-  const selected = view.date;
+  const router = useRouter();
+  // Match the server DOM if it already reflects a tap. History is restored by
+  // usePageHistory first, then the most recent explicit selection takes priority.
+  const [earlyDate, setEarlyDate] = useState(() => {
+    if (!pending || typeof document === "undefined") return;
+    const day = document.querySelector<CalendarGrid>(".calendar-days")?.earlyDate;
+    if (day && isSupportedDate(day) && day.slice(0, 7) === initialDate?.slice(0, 7)) return day;
+  });
+  const selected = earlyDate ?? view.date;
   const setSelected = useCallback(
     (date: string) => replaceView((v) => ({ ...v, date })),
     [replaceView],
@@ -164,8 +245,10 @@ export function CalendarWorkspace({
     },
     [pushView, replaceView],
   );
-  const [savedEvents, setSavedEvents] = useState(initialEvents);
-  const [error, setError] = useState(initialError);
+  const [localEvents, setSavedEvents] = useState<Appointment[]>();
+  const [localError, setError] = useState<string>();
+  const savedEvents = status === "ready" ? (localEvents ?? initialEvents) : [];
+  const error = status === "ready" ? (localError ?? initialError) : initialError;
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [meetings, setMeetings] = useState<MeetingDay[]>([]);
@@ -173,7 +256,19 @@ export function CalendarWorkspace({
   const [meetingLoading, setMeetingLoading] = useState(true);
   const [meetingNotice, setMeetingNotice] = useState("");
   const firstLoad = useRef(true);
-  const calendarElement = useRef<HTMLDivElement>(null);
+  const calendarElement = useRef<CalendarGrid>(null);
+  useEffect(() => {
+    const grid = calendarElement.current;
+    if (!grid?.endEarlySelection) return;
+    grid.endEarlySelection();
+    const date = grid.earlyDate;
+    delete grid.endEarlySelection;
+    delete grid.earlyDate;
+    if (date && isSupportedDate(date) && date.slice(0, 7) === initialDate?.slice(0, 7)) {
+      replaceView({ date, detail: "", edit: "", request: "" });
+    }
+    setEarlyDate(undefined);
+  }, [initialDate, replaceView]);
   const keyboardFocus = useRef(false);
   const keyboardHelpId = useId();
   const scheduleTools = useRef<HTMLDetailsElement>(null);
@@ -194,6 +289,10 @@ export function CalendarWorkspace({
     return () => window.removeEventListener("we2day:calendar-home", reset);
   }, [setDetail, setEditing]);
   const [year, month, day] = parseDate(selected);
+  // Detail and editor share the calendar URL. Never leave the new view below the fold.
+  useEffect(() => {
+    if (view.edit || (view.detail && view.detail !== "meeting")) window.scrollTo(0, 0);
+  }, [view.edit, view.detail]);
   const events: CalendarEvent[] = preview
     ? examples
     : savedEvents.map((event) => ({
@@ -208,7 +307,16 @@ export function CalendarWorkspace({
       ? { appointment: savedEditing, requestId: view.request }
       : null;
   const monthKey = selected.slice(0, 7);
-  const dayEvents = events.filter((event) => event.date === selected);
+  const dayEvents = events
+    .filter((event) => event.date === selected)
+    .sort((a, b) => a.time.localeCompare(b.time, "en"));
+  const sharedDates = new Set<string>();
+  const personalDates = new Set<string>();
+  const metDates = new Set<string>();
+  for (const event of events) {
+    (event.kind === "personal" ? personalDates : sharedDates).add(event.date);
+  }
+  if (!preview) for (const record of meetings) if (record.met) metDates.add(record.date);
   const leading = new Date(Date.UTC(year, month, 1)).getUTCDay();
   const weekday = weekdays[new Date(Date.UTC(year, month, day)).getUTCDay()];
 
@@ -283,7 +391,7 @@ export function CalendarWorkspace({
     if (preview || status !== "ready") return;
     if (firstLoad.current) {
       firstLoad.current = false;
-      return;
+      if (monthKey === (initialDate || today).slice(0, 7)) return;
     }
     const controller = new AbortController();
     setLoading(true);
@@ -304,22 +412,24 @@ export function CalendarWorkspace({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [monthKey, preview, status, refresh]);
+  }, [monthKey, preview, status, refresh, initialDate, today]);
 
   const onSaved = useCallback(
     (appointment: Appointment) => {
       setSavedEvents((current) =>
-        [...current.filter((event) => event.id !== appointment.id), appointment].sort((a, b) =>
-          `${a.date}${a.time || "99"}`.localeCompare(`${b.date}${b.time || "99"}`),
-        ),
+        [
+          ...(current ?? initialEvents).filter((event) => event.id !== appointment.id),
+          appointment,
+        ].sort((a, b) => `${a.date}${a.time || "99"}`.localeCompare(`${b.date}${b.time || "99"}`)),
       );
       replaceView({ date: appointment.date, detail: "", edit: "", request: "" });
+      if (appointment.kind !== "personal") router.refresh();
       setError("");
     },
-    [replaceView],
+    [replaceView, router, initialEvents],
   );
 
-  if (editing)
+  if (editing && (preview || status === "ready"))
     return (
       <AppointmentForm
         date={selected}
@@ -345,6 +455,14 @@ export function CalendarWorkspace({
   if (detail)
     return (
       <section className="appointment-detail">
+        <button
+          type="button"
+          className="icon-button detail-back"
+          aria-label="일정으로 돌아가기"
+          onClick={() => backView((v) => ({ ...v, detail: "" }))}
+        >
+          <ChevronLeft size={20} aria-hidden="true" />
+        </button>
         <PageHeading>
           <p className="eyebrow">{detail.photo ? "OUR LITTLE MEMORY" : "OUR NEXT PLAN"}</p>
           <h1>{detail.kind === "personal" || preview ? detail.title : "약속"}</h1>
@@ -397,7 +515,7 @@ export function CalendarWorkspace({
                     appointment={savedEvents.find((event) => event.id === detail.id)}
                     onDeleted={() => {
                       setSavedEvents((current) =>
-                        current.filter((event) => event.id !== detail.id),
+                        (current ?? initialEvents).filter((event) => event.id !== detail.id),
                       );
                       setDetail(null);
                     }}
@@ -454,6 +572,25 @@ export function CalendarWorkspace({
             zones={zones}
           />
         )}
+        {!preview && detail.kind !== "personal" && (
+          <div className="detail-records">
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => {
+                setMeetingNotice("");
+                pushView((v) => ({ ...v, detail: "meeting" }));
+              }}
+            >
+              <NotebookPen size={18} aria-hidden="true" />
+              만남 기록
+            </button>
+            <Link className="text-button" href={`/memories?date=${detail.date}`} prefetch={false}>
+              <Images size={18} aria-hidden="true" />
+              이날의 사진
+            </Link>
+          </div>
+        )}
         {detail.photo && (
           <details className="photo-metadata">
             <summary>사진 정보</summary>
@@ -488,77 +625,124 @@ export function CalendarWorkspace({
         {preview && <span className="preview-badge">미리보기</span>}
       </PageHeading>
       {!preview && (
-        <div className="calendar-toolbar home-calendar-toolbar">
-          {status === "ready" ? (
+        <div
+          className={
+            waiting || status === "ready"
+              ? "home-overview"
+              : "calendar-toolbar home-calendar-toolbar"
+          }
+        >
+          {waiting ? (
             <>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={() => setEditing({ requestId: crypto.randomUUID() })}
-              >
-                약속 추가하기
-              </button>
-              {memberCount === 1 && (
-                <Link className="text-button calendar-invite" href="/couple">
-                  초대
+              <div className="home-quickbar">
+                <Wordmark />
+                <div className="home-anniversary-slot" aria-hidden="true" />
+              </div>
+              <div className="home-upcoming next-appointment calendar-pending" role="status">
+                <p>일정을 불러오는 중</p>
+                <span className="loading-spinner" aria-hidden="true" />
+              </div>
+            </>
+          ) : status === "ready" ? (
+            <>
+              <div className="home-quickbar">
+                <Wordmark />
+                {anniversary}
+                {memberCount === 1 && (
+                  <Link className="text-button calendar-invite" href="/couple" prefetch={false}>
+                    초대
+                  </Link>
+                )}
+                <Link
+                  href="/plans/ai"
+                  prefetch={false}
+                  className="icon-button home-ai-entry"
+                  aria-label="위투 AI"
+                  title="위투 AI"
+                >
+                  <We2AiIcon size={20} />
                 </Link>
-              )}
-              <Link
-                href="/plans/ai"
-                className="icon-button home-ai-entry"
-                aria-label="위투 AI"
-                title="위투 AI"
-              >
-                <We2AiIcon size={32} />
-              </Link>
-              <details
-                className="schedule-tools"
-                ref={scheduleTools}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && event.currentTarget.open) {
-                    event.preventDefault();
-                    event.currentTarget.open = false;
-                    event.currentTarget.querySelector("summary")?.focus();
-                  }
-                }}
-              >
-                <summary className="icon-button" aria-label="일정 도구" title="일정 도구">
-                  <Ellipsis size={20} aria-hidden="true" />
-                </summary>
-                <nav aria-label="일정 도구">
-                  <Link
-                    href={`/plans?date=${selected}`}
-                    onClick={() => scheduleTools.current?.removeAttribute("open")}
-                  >
-                    <ListTodo size={18} aria-hidden="true" />
-                    플랜
-                  </Link>
-                  <Link
-                    href={`/today?date=${selected}`}
-                    onClick={() => scheduleTools.current?.removeAttribute("open")}
-                  >
-                    <Route size={18} aria-hidden="true" />
-                    코스
-                  </Link>
-                  <Link
-                    href="/reminders"
-                    onClick={() => scheduleTools.current?.removeAttribute("open")}
-                  >
-                    <CalendarDays size={18} aria-hidden="true" />
-                    다가오는 일정
-                  </Link>
-                  <Link
-                    href="/calendar/export"
-                    onClick={() => scheduleTools.current?.removeAttribute("open")}
-                  >
-                    <Download size={18} aria-hidden="true" />
-                    캘린더 내보내기
-                  </Link>
-                </nav>
-              </details>
+                <details
+                  className="schedule-tools"
+                  ref={scheduleTools}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && event.currentTarget.open) {
+                      event.preventDefault();
+                      event.currentTarget.open = false;
+                      event.currentTarget.querySelector("summary")?.focus();
+                    }
+                  }}
+                >
+                  <summary className="icon-button" aria-label="일정 도구" title="일정 도구">
+                    <Ellipsis size={20} aria-hidden="true" />
+                  </summary>
+                  <nav aria-label="일정 도구">
+                    <Link
+                      href={`/plans?date=${selected}`}
+                      onClick={() => scheduleTools.current?.removeAttribute("open")}
+                    >
+                      <ListTodo size={18} aria-hidden="true" />
+                      플랜
+                    </Link>
+                    <Link
+                      href={`/today?date=${selected}`}
+                      onClick={() => scheduleTools.current?.removeAttribute("open")}
+                    >
+                      <Route size={18} aria-hidden="true" />
+                      코스
+                    </Link>
+                    <Link
+                      href="/reminders"
+                      onClick={() => scheduleTools.current?.removeAttribute("open")}
+                    >
+                      <CalendarDays size={18} aria-hidden="true" />
+                      다가오는 일정
+                    </Link>
+                    <Link
+                      href="/calendar/export"
+                      onClick={() => scheduleTools.current?.removeAttribute("open")}
+                    >
+                      <Download size={18} aria-hidden="true" />
+                      캘린더 내보내기
+                    </Link>
+                    <Link
+                      href="/anniversaries"
+                      onClick={() => scheduleTools.current?.removeAttribute("open")}
+                    >
+                      <CalendarDays size={18} aria-hidden="true" />
+                      기념일
+                    </Link>
+                    <button
+                      type="button"
+                      className="calendar-refresh"
+                      aria-label="일정 새로고침"
+                      aria-busy={loading}
+                      disabled={loading}
+                      onClick={() => {
+                        setRefresh((n) => n + 1);
+                        router.refresh();
+                        scheduleTools.current?.removeAttribute("open");
+                      }}
+                    >
+                      <RefreshCw size={18} aria-hidden="true" />
+                      일정 새로고침
+                    </button>
+                  </nav>
+                </details>
+              </div>
+              <NextAppointment
+                data={nextAppointment || null}
+                error={nextError || ""}
+                zones={zones}
+                onOpen={(item) => pushView((v) => ({ ...v, date: item.date, detail: item.id }))}
+              />
             </>
           ) : (
-            <Link className="text-button" href={status === "guest" ? "/login" : "/couple"}>
+            <Link
+              className="text-button"
+              href={status === "guest" ? "/login" : "/couple"}
+              prefetch={false}
+            >
               {status === "guest"
                 ? "로그인하고 약속 함께 보기"
                 : status === "unlinked"
@@ -600,19 +784,6 @@ export function CalendarWorkspace({
                 >
                   <ChevronRight size={18} />
                 </button>
-                {!preview && status === "ready" && (
-                  <button
-                    className="icon-button calendar-refresh"
-                    type="button"
-                    aria-label="일정 새로고침"
-                    title="일정 새로고침"
-                    aria-busy={loading}
-                    disabled={loading}
-                    onClick={() => setRefresh((value) => value + 1)}
-                  >
-                    <RefreshCw size={18} aria-hidden="true" />
-                  </button>
-                )}
               </div>
             </div>
             <div className="weekdays" aria-hidden="true">
@@ -631,14 +802,9 @@ export function CalendarWorkspace({
               {Array.from({ length: daysInMonth(year, month) }, (_, i) => {
                 const value = i + 1,
                   key = calendarDate(year, month, value),
-                  hasEvent = events.some(
-                    (event) => event.date === key && event.kind !== "personal",
-                  ),
-                  hasPersonal = events.some(
-                    (event) => event.date === key && event.kind === "personal",
-                  ),
-                  hasMet =
-                    !preview && meetings.some((meeting) => meeting.date === key && meeting.met);
+                  hasEvent = sharedDates.has(key),
+                  hasPersonal = personalDates.has(key),
+                  hasMet = metDates.has(key);
                 return (
                   <button
                     className={`calendar-day${(leading + i) % 7 === 0 ? " sunday" : ""}${hasEvent ? " has-event" : ""}${hasMet ? " has-meeting" : ""}${hasPersonal ? " has-personal" : ""}`}
@@ -685,13 +851,18 @@ export function CalendarWorkspace({
             </ul>
           </section>
           <div className="day-workspace">
-            <section className="agenda" aria-label="선택한 날짜의 약속">
+            <section
+              className="agenda"
+              aria-label="선택한 날짜의 약속"
+              aria-busy={waiting || loading}
+            >
               <header className="agenda-heading">
                 <div className="agenda-date-heading">
                   <h2 aria-live="polite">
-                    {month + 1}월 {day}일 <small>{weekday}요일</small>
+                    {`${month + 1}월 ${day}일 `}
+                    <small>{`${weekday}요일`}</small>
                   </h2>
-                  {meetings.some((meeting) => meeting.date === selected && meeting.met) && (
+                  {metDates.has(selected) && (
                     <span className="agenda-meeting">
                       <Check size={14} aria-hidden="true" />
                       만난 날
@@ -704,6 +875,7 @@ export function CalendarWorkspace({
                       <Link
                         className="icon-button"
                         href={`/today?date=${selected}`}
+                        prefetch={false}
                         aria-label={selected === today ? "오늘의 데이트 코스" : "데이트 코스"}
                         title={selected === today ? "오늘의 데이트 코스" : "데이트 코스"}
                       >
@@ -712,6 +884,7 @@ export function CalendarWorkspace({
                       <Link
                         className="icon-button"
                         href={`/memories?date=${selected}`}
+                        prefetch={false}
                         aria-label="이 날짜의 사진"
                         title={`${month + 1}월 ${day}일 사진`}
                       >
@@ -731,11 +904,20 @@ export function CalendarWorkspace({
                       >
                         <NotebookPen size={18} aria-hidden="true" />
                       </button>
+                      <button
+                        className="icon-button day-add"
+                        type="button"
+                        aria-label="약속 추가하기"
+                        title="약속 추가하기"
+                        onClick={() => setEditing({ requestId: crypto.randomUUID() })}
+                      >
+                        <Plus size={21} aria-hidden="true" />
+                      </button>
                     </>
                   )}
                 </div>
               </header>
-              {dayEvents.length ? (
+              {waiting ? null : dayEvents.length ? (
                 dayEvents.map((event) => (
                   <button
                     className={`appointment-row${event.kind === "personal" ? " has-author" : ""}`}
@@ -778,6 +960,7 @@ export function CalendarWorkspace({
               </section>
             )}
           </div>
+          {waiting && <script>{earlySelection}</script>}
         </div>
       </LoadingRegion>
       {!preview && status === "ready" && view.detail === "meeting" && (

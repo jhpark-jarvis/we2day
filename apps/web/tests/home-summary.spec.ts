@@ -12,9 +12,57 @@ test("home distinguishes recorded anniversaries and places accessible refresh be
   await page.goto("/couple");
   await page.getByRole("button", { name: "새 공간 만들기", exact: true }).click();
   await expect(page.getByRole("button", { name: "초대 코드 만들기", exact: true })).toBeVisible();
-  await page.goto("/");
+  const delay = await page.request.get("http://127.0.0.1:54329/__delay-next-month");
+  expect(delay.ok()).toBeTruthy();
+  await page.goto("/?date=2026-12-01", { waitUntil: "commit" });
+  await expect(page.locator(".calendar-pending")).toBeVisible();
+  await expect(page.locator(".agenda .empty-state")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "약속 추가하기" })).toHaveCount(0);
+  const chosen = page.locator('button[data-date="2026-12-12"]');
+  await chosen.click();
+  await expect(chosen).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".calendar-pending")).toBeVisible();
   const summary = page.getByRole("region", { name: "디데이와 기념일 요약", exact: true });
   await expect(summary).toContainText("기념일을 등록해 보세요");
+  await expect(chosen).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "약속 추가하기" })).toBeVisible();
+  // WebKit can reuse all scripts from memory. Delay the month on re-entry
+  // as well as holding any outstanding scripts until after the second tap.
+  const delayed = await page.request.get("http://127.0.0.1:54329/__delay-next-month");
+  expect(delayed.ok()).toBeTruthy();
+  const scripts = "**/_next/static/**/*.js*";
+  let held = 0;
+  let resume = () => {};
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route(scripts, async (route) => {
+    held++;
+    await gate;
+    await route.continue();
+  });
+  try {
+    await page.goto("/?date=2026-12-01", { waitUntil: "commit" });
+    await page.locator('button[data-date="2026-12-05"]').click();
+    await chosen.locator(".day-label").click();
+    if (held) await expect(page.locator(".page-title-slot .page-heading")).toHaveCount(0);
+    await expect(chosen).toHaveAttribute("aria-pressed", "true", { timeout: 500 });
+    await expect(page.locator(".agenda-date-heading h2")).toHaveText("12월 12일 토요일");
+    await expect(page.locator(".calendar-pending")).toBeVisible();
+  } finally {
+    resume();
+  }
+  await expect(summary).toBeVisible();
+  await page.unroute(scripts);
+  await expect(chosen).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".calendar-day[aria-pressed=true]")).toHaveCount(1);
+  await expect(page.locator(".calendar-day[tabindex='0']")).toHaveCount(1);
+  await expect(page.getByLabel("이 날짜의 사진")).toHaveAttribute(
+    "href",
+    "/memories?date=2026-12-12",
+  );
+  await chosen.press("ArrowRight");
+  await expect(page.locator('button[data-date="2026-12-13"]')).toBeFocused();
   await summary.getByRole("link", { name: "기념일 관리", exact: true }).click();
   await page.getByRole("button", { name: "기념일 추가하기", exact: true }).click();
   await page.getByLabel("종류").selectOption("custom");
@@ -31,7 +79,7 @@ test("home distinguishes recorded anniversaries and places accessible refresh be
   await expect(summary).toContainText("함께 기억할 예시 기념일");
   await expect(summary).not.toContainText("우리의 시작을 기록");
   const next = page.getByRole("complementary", { name: "다음 약속", exact: true });
-  const chip = next.getByRole("heading", { name: "다음 약속", exact: true });
+  const chip = next.getByText("다음 약속", { exact: true });
   const refresh = next.getByRole("button", { name: "다음 약속 새로고침", exact: true });
   await expect(refresh).toHaveText("");
   await expect(refresh).toHaveAttribute("title", "다음 약속 새로고침");
@@ -109,10 +157,11 @@ test("direct plan editors skip list reads and load the list on archive return", 
   expect(plan).toBeTruthy();
   expect(plan.content).toBeUndefined();
   const before = await reads();
+  expect(before.list).toBe(initial.list + 1);
   await page.goto(`/plans?item=${plan.id}`);
   await expect(page.getByLabel("플랜 이름", { exact: true })).toHaveValue("직접 진입 예시");
   expect((await reads()).list).toBe(before.list);
   await page.getByRole("button", { name: "플랜 보관", exact: true }).click();
   await expect(page.getByText("첫 데이트 플랜을 함께 만들어 보세요.")).toBeVisible();
-  expect((await reads()).list).toBe(before.list + 1);
+  await expect.poll(async () => (await reads()).list).toBe(before.list + 1);
 });

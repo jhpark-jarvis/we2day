@@ -1,3 +1,4 @@
+import "./planner.css";
 import { AiConnectionRetry, AiPlanner } from "@/components/ai-planner";
 import { PageHeading } from "@/components/page-heading";
 import Link from "@/components/progress-link";

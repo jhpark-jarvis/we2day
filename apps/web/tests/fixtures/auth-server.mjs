@@ -11,6 +11,7 @@ let loseNextWriteResponse = false;
 let loseNextPhotoResponse = false;
 let loseNextPhotoDeleteResponse = false;
 let anniversaryReadDelay = 0;
+let delayNextMonth = false;
 const planReads = { list: 0, detail: 0 };
 const photoObjects = new Map();
 
@@ -45,6 +46,10 @@ createServer(async (request, response) => {
   if (url.pathname === "/health") return send(200, { status: "fixture" });
   if (url.pathname === "/__auth-events") return send(200, { pkceExchanges });
   if (url.pathname === "/__plan-reads") return send(200, planReads);
+  if (url.pathname === "/__delay-next-month" && process.env.WE2DAY_TEST_REST_URL) {
+    delayNextMonth = true;
+    return send(200, { status: "armed" });
+  }
   if (url.pathname === "/__anniversary-read-delay" && process.env.WE2DAY_TEST_REST_URL) {
     anniversaryReadDelay = url.searchParams.get("enabled") === "true" ? 2500 : 0;
     return send(200, { status: "configured" });
@@ -156,6 +161,16 @@ createServer(async (request, response) => {
         "/rest/v1/rpc/agent_change",
       ].includes(url.pathname);
     if (!users.has(token) && !anonymousAgent) return send(401, { error: "invalid fixture token" });
+    if (
+      delayNextMonth &&
+      request.method === "GET" &&
+      url.pathname === "/rest/v1/appointments" &&
+      url.searchParams.has("and")
+    ) {
+      delayNextMonth = false;
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    }
+    if (url.pathname === "/rest/v1/rpc/list_plan_summaries") planReads.list++;
     if (request.method === "GET" && url.pathname === "/rest/v1/date_plans")
       planReads[url.searchParams.has("id") ? "detail" : "list"]++;
     if (url.pathname === "/rest/v1/anniversaries" && anniversaryReadDelay)
@@ -230,13 +245,13 @@ createServer(async (request, response) => {
       if (input.email === "offline@login.we2day.invalid") {
         return send(503, { msg: "synthetic private upstream failure" });
       }
-      const calendarUser =
-        process.env.WE2DAY_TEST_REST_URL &&
-        [
-          "partner@login.we2day.invalid",
-          "outsider@login.we2day.invalid",
-          "audit@login.we2day.invalid",
-        ].includes(input.email);
+      const calendarUsers = new Map([
+        ["partner@login.we2day.invalid", "44444444-4444-4444-8444-444444444444"],
+        ["outsider@login.we2day.invalid", "55555555-5555-4555-8555-555555555555"],
+        ["audit@login.we2day.invalid", "66666666-6666-4666-8666-666666666666"],
+        ["settings_audit@login.we2day.invalid", "77777777-7777-4777-8777-777777777777"],
+      ]);
+      const calendarUser = process.env.WE2DAY_TEST_REST_URL && calendarUsers.get(input.email);
       const accepted =
         (calendarUser && input.password === "fixture-password") ||
         (input.email === "member@login.we2day.invalid" && input.password === "fixture-password") ||
@@ -247,14 +262,7 @@ createServer(async (request, response) => {
       return send(
         200,
         issue({
-          id:
-            input.email === "audit@login.we2day.invalid"
-              ? "66666666-6666-4666-8666-666666666666"
-              : input.email === "partner@login.we2day.invalid"
-                ? "44444444-4444-4444-8444-444444444444"
-                : input.email === "outsider@login.we2day.invalid"
-                  ? "55555555-5555-4555-8555-555555555555"
-                  : "33333333-3333-4333-8333-333333333333",
+          id: calendarUser || "33333333-3333-4333-8333-333333333333",
           aud: "authenticated",
           role: "authenticated",
           created_at: "2026-10-19T00:00:00Z",

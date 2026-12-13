@@ -57,7 +57,7 @@ test("direct questions, chosen timezones and durable roulette results", async ({
     await open(a, "/questions");
     await a.getByRole("button", { name: "질문 추가", exact: true }).click();
     await a.getByLabel("함께 나눌 질문").fill("다음에 같이 해볼 일은? · 합성 질문");
-    await a.getByRole("dialog").getByRole("button", { name: "질문 추가", exact: true }).click();
+    await a.getByRole("dialog").getByRole("button", { name: "질문 저장", exact: true }).click();
     await expect(a).toHaveURL(/\/questions\/[a-f0-9-]+$/);
     const questionUrl = a.url();
     await a.getByLabel("답변 내용", { exact: true }).fill("공유하기 전의 개인 답변 · 합성 예시");

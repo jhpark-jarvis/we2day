@@ -2,10 +2,16 @@ import { expect, test } from "@playwright/test";
 
 test("theme survives navigation, reload, and server rendering", async ({ page, context }) => {
   await page.goto("/settings");
+  await page.locator(".theme-fold summary").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "warm");
   await page.getByRole("button", { name: /화이트/ }).click();
-  await expect(page.getByRole("status")).toContainText("1년");
+  await expect(
+    page.locator(".theme-fold").getByRole("status").filter({ hasText: "1년" }),
+  ).toContainText("1년");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "white");
+  await expect
+    .poll(async () => (await context.cookies()).find((item) => item.name === "we2day-theme")?.value)
+    .toBe("white");
   const cookie = (await context.cookies()).find((item) => item.name === "we2day-theme");
   expect(cookie).toMatchObject({ value: "white", path: "/", httpOnly: true, sameSite: "Lax" });
   expect(cookie?.expires).toBeGreaterThan(Date.now() / 1000 + 3600 * 24 * 360);
@@ -19,14 +25,18 @@ test("theme survives navigation, reload, and server rendering", async ({ page, c
   await expect(newTab.locator("html")).toHaveAttribute("data-theme", "white");
   await newTab.close();
   await page.goto("/settings");
+  await page.locator(".theme-fold summary").click();
   await page.getByRole("button", { name: /웜 클린/ }).click();
-  await expect(page.getByRole("status")).toContainText("1년");
+  await expect(
+    page.locator(".theme-fold").getByRole("status").filter({ hasText: "1년" }),
+  ).toContainText("1년");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "warm");
 });
 
 test("failed theme save restores the previous appearance", async ({ page, context }) => {
   await page.goto("/settings");
+  await page.locator(".theme-fold summary").click();
   await page.route("**/settings", (route) =>
     route.request().method() === "POST" ? route.abort("failed") : route.continue(),
   );
@@ -53,7 +63,7 @@ test("calendar preview keeps photos tied to a date and fits narrow screens", asy
   await page.getByRole("button", { name: /15:00 가을 산책/ }).click();
   await page.getByText("사진 정보", { exact: true }).click();
   await expect(page.getByText("iPhone 15 · 15:42 (예시)")).toBeVisible();
-  await page.goto("/preview");
+  await page.getByRole("button", { name: "일정으로 돌아가기" }).click();
   await page.getByRole("button", { name: "다음 달" }).click();
   await expect(page.getByRole("heading", { name: "2026년 11월" })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 850 });

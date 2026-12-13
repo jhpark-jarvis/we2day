@@ -1,9 +1,12 @@
 import { expect, test } from "@playwright/test";
+import { resetCourseFixture } from "./course-fixture";
 import { confirmPlanAndReopen } from "./plan-confirmation";
 
 test("course entry replaces duplicate route views and preserves all stops and visits", async ({
   page,
+  request,
 }, testInfo) => {
+  await resetCourseFixture(request);
   test.setTimeout(120_000);
   await page.goto("/login");
   await page.getByLabel("아이디", { exact: true }).fill("member");
@@ -84,12 +87,9 @@ test("course entry replaces duplicate route views and preserves all stops and vi
       expect(url.searchParams.get("query")).toBe(place);
     }
   }
-  const visit = page.getByRole("group", { name: "장소 2 방문 상태", exact: true });
-  await visit.getByRole("button", { name: "방문 완료", exact: true }).click();
-  await expect(visit.getByRole("button", { name: "방문 완료", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  const visit = page.getByRole("combobox", { name: "장소 2 방문 상태", exact: true });
+  await visit.selectOption("visited");
+  await expect(visit).toHaveValue("visited");
   await page.getByRole("button", { name: "추가 산책 코스", exact: true }).click();
   await expect(stops).toHaveCount(1);
   await expect(stops).toContainText("밤 산책길");
@@ -97,10 +97,7 @@ test("course entry replaces duplicate route views and preserves all stops and vi
   await expect(page).toHaveURL(/\/today\?date=2026-10-24$/);
   await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: "세 장소 코스", exact: true }).click();
-  await expect(visit.getByRole("button", { name: "방문 완료", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(visit).toHaveValue("visited");
   for (const width of [1280, 393, 320]) {
     await page.setViewportSize({ width, height: 1000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(

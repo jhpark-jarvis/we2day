@@ -4,7 +4,7 @@ import { AppShell } from "@/components/app-shell";
 import { PwaRegistration } from "@/components/pwa-registration";
 import { iphoneStartupImages } from "@/lib/iphone-startup";
 import { APP_BACKGROUND, resolveTheme, THEME_COOKIE } from "@/lib/theme";
-import "./globals.css";
+import "./styles.css";
 
 export const metadata: Metadata = {
   title: { default: "WE2DAY", template: "%s · WE2DAY" },

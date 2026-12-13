@@ -1,6 +1,6 @@
 "use client";
 
-import { Check } from "lucide-react";
+import { Check, ChevronDown, Palette } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useState, useTransition } from "react";
 import { saveTheme } from "@/app/actions/theme";
@@ -32,7 +32,13 @@ export function ThemePicker({ initialTheme }: { initialTheme: Theme }) {
   }
 
   return (
-    <div>
+    <details className="theme-fold">
+      <summary>
+        <Palette size={20} aria-hidden="true" />
+        <span>화면 테마</span>
+        <small>{themes.find((t) => t.value === selected)?.name}</small>
+        <ChevronDown aria-hidden="true" size={16} />
+      </summary>
       <LoadingRegion busy={pending} label="테마를 저장하는 중">
         <fieldset className="theme-options" aria-label="화면 테마">
           {themes.map((option) => (
@@ -84,6 +90,6 @@ export function ThemePicker({ initialTheme }: { initialTheme: Theme }) {
           {error}
         </p>
       )}
-    </div>
+    </details>
   );
 }

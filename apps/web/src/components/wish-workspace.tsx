@@ -352,7 +352,7 @@ export function WishWorkspace({
                     aria-label={`${wish.title} 코스 초안`}
                   >
                     <Route size={18} aria-hidden="true" />
-                    <span>코스</span>
+                    <span>코스에 담기</span>
                   </Link>
                 )}
                 <details

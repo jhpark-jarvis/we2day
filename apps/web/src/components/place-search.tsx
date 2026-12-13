@@ -1,6 +1,6 @@
 "use client";
 
-import { Search, X } from "lucide-react";
+import { Bookmark, Search, X } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import { FavoritePlaces } from "@/components/favorite-places";
 import { PlaceSearchPanel } from "@/components/place-search-panel";
@@ -30,12 +30,18 @@ export function PlaceSearch({
         {showFavorites && onSelect && (
           <button
             type="button"
-            className="text-button favorite-places-trigger"
+            className={
+              compact
+                ? "icon-button favorite-places-trigger"
+                : "text-button favorite-places-trigger"
+            }
+            aria-label="자주 가는 곳"
+            title="자주 가는 곳"
             aria-expanded={panel === "favorites"}
             aria-controls={id}
             onClick={() => setPanel(panel === "favorites" ? null : "favorites")}
           >
-            자주 가는 곳
+            {compact ? <Bookmark size={18} aria-hidden="true" /> : "자주 가는 곳"}
           </button>
         )}
         <button

@@ -24,10 +24,11 @@ import {
 } from "react";
 import { LoadingRegion } from "@/components/loading-region";
 import { PhotoCard } from "@/components/photo-card";
-
 import Link from "@/components/progress-link";
 import { RefreshButton } from "@/components/workspace-controls";
+import { takeAlbumTarget } from "@/lib/album-target";
 import { calendarDate, daysInMonth, isSupportedDate, parseDate } from "@/lib/calendar";
+import { usePageHistory } from "@/lib/page-history";
 import type { PhotoPage, SharedPhoto } from "@/lib/photos";
 
 const PhotoPreparation = dynamic(
@@ -56,6 +57,7 @@ export function PhotoWorkspace({
   searchToday = today,
   searchNames = { mine: "", partner: "" },
   afterAlbum,
+  initialAlbum,
 }: {
   today: string;
   userId: string | null;
@@ -66,6 +68,7 @@ export function PhotoWorkspace({
   searchToday?: string;
   searchNames?: { mine: string; partner: string };
   afterAlbum?: ReactNode;
+  initialAlbum?: { data: PhotoPage | null; error: string };
 }) {
   const [date, setDate] = useState(trash ? "" : today);
   const [availability, setAvailability] = useState<AlbumDates>();
@@ -81,12 +84,13 @@ export function PhotoWorkspace({
   };
   const [selecting, setSelecting] = useState(false);
   const [recordId, setRecordId] = useState("");
-  const [items, setItems] = useState<SharedPhoto[]>([]);
-  const [loadedAlbum, setLoadedAlbum] = useState("");
-  const [after, setAfter] = useState<string | null>(null);
-  const [loading, setLoading] = useState(canSave);
-  const [error, setError] = useState("");
+  const [items, setItems] = useState<SharedPhoto[]>(initialAlbum?.data?.items ?? []);
+  const [loadedAlbum, setLoadedAlbum] = useState(initialAlbum?.data ? today : "");
+  const [after, setAfter] = useState(initialAlbum?.data?.next_after ?? null);
+  const [loading, setLoading] = useState(canSave && !initialAlbum);
+  const [error, setError] = useState(initialAlbum?.error ?? "");
   const [refresh, setRefresh] = useState(0);
+  const usingInitialAlbum = useRef(!!initialAlbum);
   const album = trash ? `trash:${date}` : date;
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -152,7 +156,15 @@ export function PhotoWorkspace({
     [trash],
   );
   const active = useRef<AbortController | null>(null);
-  const selectDate = (day: string) => {
+  const loadedCursors = useRef(new Set<string>());
+  const [targetPhoto, setTargetPhoto] = useState("");
+  useEffect(() => {
+    if (trash || !browseHref || !canSave) return;
+    const target = takeAlbumTarget(today);
+    if (target) setTargetPhoto(target);
+  }, [trash, browseHref, canSave, today]);
+  const selectDate = (day: string, target = "") => {
+    setTargetPhoto(target);
     if (day === date) return;
     active.current?.abort();
     setLoading(true);
@@ -201,47 +213,83 @@ export function PhotoWorkspace({
     (previousAvailability?.month === previousMonth
       ? [...previousAvailability.days].sort((a, b) => b.date.localeCompare(a.date))[0]
       : undefined);
-  const load = async (day: string, cursor: string | null = null) => {
-    active.current?.abort();
-    const controller = new AbortController();
-    active.current = controller;
-    setLoading(true);
-    if (!cursor) {
-      exportRequest.current?.abort();
-      setExporting(false);
-    }
-    try {
-      const response = await fetch(
-        `/api/photos?${trash ? `trash=true${day ? `&date=${day}` : ""}` : `date=${day}`}${cursor ? `&after=${cursor}` : ""}`,
-        {
-          cache: "no-store",
-          signal: controller.signal,
-        },
-      );
-      const body: PhotoPage & { error?: string } = await response.json();
-      if (controller.signal.aborted) return;
-      if (!response.ok) {
-        setError(body.error || "사진을 불러오지 못했어요.");
-        return;
-      }
-      setError("");
-      setExportError("");
+  const load = useCallback(
+    async (day: string, cursor: string | null = null) => {
+      active.current?.abort();
+      const controller = new AbortController();
+      active.current = controller;
+      setLoading(true);
       if (!cursor) {
-        setSelected([]);
-        setRecordId((current) => (body.items.some((photo) => photo.id === current) ? current : ""));
+        loadedCursors.current.clear();
+        exportRequest.current?.abort();
+        setExporting(false);
       }
-      setLoadedAlbum(trash ? `trash:${day}` : day);
-      setItems((previous) => (cursor ? [...previous, ...body.items] : body.items));
-      setAfter(body.next_after);
-    } catch {
-      if (!controller.signal.aborted) setError("사진을 불러오지 못했어요. 다시 시도해 주세요.");
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  };
-  // The request is owned by the selected date; abort old responses on date changes/unmount.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: load is scoped to each selection
+      try {
+        const response = await fetch(
+          `/api/photos?${trash ? `trash=true${day ? `&date=${day}` : ""}` : `date=${day}`}${cursor ? `&after=${cursor}` : ""}`,
+          {
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
+        const body: PhotoPage & { error?: string } = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setError(body.error || "사진을 불러오지 못했어요.");
+          return;
+        }
+        setError("");
+        setExportError("");
+        if (!cursor) {
+          setSelected([]);
+          setRecordId((current) =>
+            body.items.some((photo) => photo.id === current) ? current : "",
+          );
+        }
+        setLoadedAlbum(trash ? `trash:${day}` : day);
+        setItems((previous) => {
+          if (!cursor) return body.items;
+          const seen = new Set(previous.map((photo) => photo.id));
+          return [...previous, ...body.items.filter((photo) => !seen.has(photo.id))];
+        });
+        if (cursor) loadedCursors.current.add(cursor);
+        // A search can automatically advance through pages. Never repeat a cursor.
+        if (body.next_after && loadedCursors.current.has(body.next_after)) {
+          setAfter(null);
+          setError("사진 목록이 변경됐어요. 새로고침해 주세요.");
+        } else {
+          setAfter(body.next_after);
+        }
+      } catch {
+        if (!controller.signal.aborted) setError("사진을 불러오지 못했어요. 다시 시도해 주세요.");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    },
+    [trash],
+  );
   useEffect(() => {
+    if (
+      !targetPhoto ||
+      loading ||
+      error ||
+      loadedAlbum !== album ||
+      trash ||
+      items.some((p) => p.id === targetPhoto)
+    )
+      return;
+    if (after) {
+      void load(date, after);
+    } else {
+      setTargetPhoto("");
+      setNotice("선택한 사진을 찾지 못했어요. 사진이 이동되었는지 확인해 주세요.");
+    }
+  }, [targetPhoto, loading, error, loadedAlbum, album, trash, items, after, date, load]);
+  // The request is owned by the selected date; abort old responses on date changes/unmount.
+  useEffect(() => {
+    if (usingInitialAlbum.current && date === today && refresh === 0 && canSave && !trash)
+      return () => active.current?.abort();
+    usingInitialAlbum.current = false;
     if (canSave && (trash || isSupportedDate(date))) void load(date);
     else {
       setItems([]);
@@ -250,7 +298,7 @@ export function PhotoWorkspace({
       setError("");
     }
     return () => active.current?.abort();
-  }, [date, refresh, canSave, trash]);
+  }, [date, refresh, canSave, trash, today, load]);
   return (
     <>
       {!canSave && (
@@ -286,6 +334,7 @@ export function PhotoWorkspace({
                   onChange={selectDate}
                   onAvailability={setAvailability}
                   showDate={!!browseHref}
+                  needsRecentDates={emptyAlbum}
                 />
               )}
               {!browseHref && (
@@ -307,7 +356,7 @@ export function PhotoWorkspace({
                 />
               )}
               {!trash && browseHref && (
-                <RecordSearchDialog today={searchToday} names={searchNames} />
+                <RecordSearchDialog onPhoto={selectDate} today={searchToday} names={searchNames} />
               )}
               {!trash && (
                 <button
@@ -476,7 +525,13 @@ export function PhotoWorkspace({
                         : `사진 ${items.length}${after ? "+" : ""}장`}
                     </p>
                   )}
-                  <PhotoCollection key={album} carousel={!trash} count={items.length}>
+                  <PhotoCollection
+                    key={album}
+                    carousel={!trash}
+                    items={items}
+                    target={loadedAlbum === album ? targetPhoto : ""}
+                    onLocated={setTargetPhoto}
+                  >
                     {items
                       .filter((photo) => !recordId || photo.id === recordId)
                       .map((photo) => (
@@ -489,6 +544,7 @@ export function PhotoWorkspace({
                           onChanged={changed}
                           albumPhotos={trash ? undefined : items}
                           albumNames={names}
+                          onViewerReturn={setTargetPhoto}
                           selected={selected.includes(photo.id)}
                           selectingDisabled={exporting}
                           onSelect={
@@ -555,6 +611,13 @@ export function PhotoWorkspace({
                   </div>
                 </div>
               )}
+              {browseHref && (
+                <Link className="album-day-link" href={`/?date=${date}`} prefetch={false}>
+                  <CalendarDays size={18} aria-hidden="true" />
+                  이날의 일정
+                  <ChevronRight size={16} aria-hidden="true" />
+                </Link>
+              )}
               {afterAlbum}
             </div>
           </div>
@@ -601,16 +664,25 @@ export function PhotoWorkspace({
 }
 
 function RecordSearchDialog({
+  onPhoto,
   today,
   names,
 }: {
   today: string;
   names: { mine: string; partner: string };
+  onPhoto: (date: string, id: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
+  const [view, push, replace] = usePageHistory("album-search", { mode: "" });
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useId();
+  useEffect(() => {
+    if (view.mode === "search") {
+      setOpened(true);
+      if (!dialog.current?.open) dialog.current?.showModal();
+    } else dialog.current?.close();
+  }, [view.mode]);
   return (
     <>
       <button
@@ -621,19 +693,21 @@ function RecordSearchDialog({
         title="기록 검색"
         aria-haspopup="dialog"
         onClick={() => {
-          setOpened(true);
-          dialog.current?.showModal();
+          replace({ mode: "search" });
         }}
       >
         <Search size={20} aria-hidden="true" />
       </button>
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: Native link activation also dispatches click. */}
       <dialog
         ref={dialog}
         className="record-search-dialog"
         aria-labelledby={heading}
-        onClose={() => trigger.current?.focus({ preventScroll: true })}
-        onClick={(event) => {
+        onClose={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (view.mode === "search") replace({ mode: "" });
+          trigger.current?.focus({ preventScroll: true });
+        }}
+        onClickCapture={(event) => {
           const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
           if (
             link?.getAttribute("href")?.startsWith("/") &&
@@ -642,8 +716,15 @@ function RecordSearchDialog({
             !event.ctrlKey &&
             !event.shiftKey &&
             !event.altKey
-          )
-            dialog.current?.close();
+          ) {
+            const day = link.getAttribute("data-album-date");
+            const id = link.getAttribute("data-photo");
+            if (day && id && isSupportedDate(day)) {
+              event.preventDefault();
+              push({ mode: "album" });
+              onPhoto(day, id);
+            } else dialog.current?.close();
+          }
         }}
       >
         <div className="section-heading">
@@ -674,16 +755,48 @@ function RecordSearchDialog({
 function PhotoCollection({
   children,
   carousel,
-  count,
+  items,
+  target,
+  onLocated,
 }: {
   children: ReactNode;
   carousel: boolean;
-  count: number;
+  items: SharedPhoto[];
+  target: string;
+  onLocated: (id: string) => void;
 }) {
+  const count = items.length;
   const id = useId();
   const strip = useRef<HTMLElement>(null);
   const [index, setIndex] = useState(0);
-  const lastIndex = Math.max(0, count - 2);
+  const lastIndex = Math.max(0, count - 1);
+  const selectedPhoto = items[index];
+  const pendingFocus = useRef<string>("");
+  useEffect(() => {
+    if (!target || !strip.current) return;
+    const position = items.findIndex((p) => p.id === target);
+    if (position < 0) return;
+    const el = strip.current;
+    const node = el.children[position];
+    if (!node) return;
+    el.scrollTo({
+      left: el.scrollLeft + node.getBoundingClientRect().left - el.getBoundingClientRect().left,
+      behavior: "instant",
+    });
+    pendingFocus.current = target;
+    setIndex(position);
+    onLocated("");
+  }, [items, target, onLocated]);
+  // Only focus after React has mounted the target and cleared its inert attribute.
+  useEffect(() => {
+    if (target || !pendingFocus.current || pendingFocus.current !== selectedPhoto?.id) return;
+    pendingFocus.current = "";
+    if (!document.querySelector("dialog[open]")) {
+      strip.current?.children[index]
+        ?.querySelector<HTMLElement>(".album-photo-open")
+        ?.focus({ preventScroll: true });
+    }
+  }, [index, selectedPhoto?.id, target]);
   useEffect(() => {
     setIndex((current) => Math.min(current, lastIndex));
   }, [lastIndex]);
@@ -731,12 +844,20 @@ function PhotoCollection({
         }}
       >
         {Children.map(children, (child, position) => (
-          <div className="photo-slide" inert={position < index || position > index + 1}>
-            {child}
+          <div className="photo-slide" inert={position !== index}>
+            {Math.abs(position - index) <= 1 ? child : null}
           </div>
         ))}
       </section>
-      {count > 0 && (
+      {selectedPhoto && (
+        <div className="album-current">
+          <strong>{selectedPhoto.caption || "함께한 하루의 한 장면"}</strong>
+          <span aria-live="polite">
+            {index + 1} / {count}
+          </span>
+        </div>
+      )}
+      {count > 1 && (
         <nav className="photo-slide-navigation" aria-label="사진 이동">
           <button
             className="icon-button"
@@ -749,9 +870,30 @@ function PhotoCollection({
           >
             <ChevronLeft size={20} aria-hidden="true" />
           </button>
-          <span aria-live="polite">
-            {count === 1 ? "1" : `${index + 1}–${Math.min(index + 2, count)}`} / {count}
-          </span>
+          <div className="album-previews">
+            {items.map(
+              (photo, i) =>
+                Math.abs(index - i) <= 2 && (
+                  <button
+                    key={photo.id}
+                    type="button"
+                    aria-label={`${i + 1}번째 사진`}
+                    aria-current={i === index ? "true" : undefined}
+                    onClick={() => move(i)}
+                  >
+                    {/* biome-ignore lint/performance/noImgElement: session-protected thumbnail */}
+                    <img
+                      alt=""
+                      width={48}
+                      height={48}
+                      loading="lazy"
+                      fetchPriority="low"
+                      src={`/api/photos/${photo.id}/image?thumbnail=true`}
+                    />
+                  </button>
+                ),
+            )}
+          </div>
           <button
             className="icon-button"
             type="button"
@@ -821,12 +963,14 @@ function AlbumDatePicker({
   onChange,
   onAvailability,
   showDate = false,
+  needsRecentDates,
 }: {
   date: string;
   refresh: number;
   onChange: (date: string) => void;
   onAvailability: (availability: AlbumDates) => void;
   showDate?: boolean;
+  needsRecentDates: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -837,11 +981,23 @@ function AlbumDatePicker({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [opened, setOpened] = useState(false);
+  const [showDateSidebar, setShowDateSidebar] = useState(false);
+  useEffect(() => {
+    // Match the desktop breakpoint for .record-album-dates.
+    const media = window.matchMedia("(min-width: 841px)");
+    const update = () => setShowDateSidebar(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const shouldReadDates = opened || (showDate && (showDateSidebar || needsRecentDates));
   useEffect(() => {
     setMonth(date.slice(0, 7));
   }, [date]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh/retry invalidate the same month's availability
   useEffect(() => {
+    if (!shouldReadDates) return;
     const controller = new AbortController();
     setLoading(true);
     void (async () => {
@@ -868,7 +1024,7 @@ function AlbumDatePicker({
       }
     })();
     return () => controller.abort();
-  }, [month, refresh, retry, onAvailability]);
+  }, [month, refresh, retry, onAvailability, shouldReadDates]);
   const [year, monthIndex] = parseDate(`${month}-01`);
   const start = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
   const count = daysInMonth(year, monthIndex);
@@ -890,6 +1046,7 @@ function AlbumDatePicker({
         aria-describedby={showDate ? dateLabel : undefined}
         aria-haspopup="dialog"
         onClick={() => {
+          setOpened(true);
           setLoading(true);
           setRetry((value) => value + 1);
           dialog.current?.showModal();
@@ -907,6 +1064,7 @@ function AlbumDatePicker({
         className="photo-album-dialog"
         aria-labelledby="album-picker-title"
         onClose={() => {
+          setOpened(false);
           setMonth(date.slice(0, 7));
           trigger.current?.focus();
         }}

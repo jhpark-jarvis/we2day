@@ -28,6 +28,34 @@ const streamErrors: Record<string, string> = {
   ai_selection_failed: "요청을 처리하지 못했어요. 다시 시도해 주세요.",
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readResult<T>(value: unknown): T {
+  if (
+    !isRecord(value) ||
+    typeof value.reply !== "string" ||
+    !value.reply.trim() ||
+    typeof value.version !== "number" ||
+    !Number.isInteger(value.version) ||
+    value.version < 0 ||
+    (value.context != null && !isRecord(value.context)) ||
+    (value.plan != null &&
+      (!isRecord(value.plan) ||
+        !Array.isArray(value.plan.activities) ||
+        !value.plan.activities.every(isRecord) ||
+        !Array.isArray(value.plan.preparation))) ||
+    (value.candidates !== undefined &&
+      (!Array.isArray(value.candidates) || !value.candidates.every(isRecord))) ||
+    (value.tools !== undefined && (!Array.isArray(value.tools) || !value.tools.every(isRecord))) ||
+    (value.checks !== undefined &&
+      (!Array.isArray(value.checks) || !value.checks.every((entry) => typeof entry === "string")))
+  )
+    throw new AiResponseError("답변을 확인하지 못했어요. 같은 요청으로 다시 시도해 주세요.");
+  return value as T;
+}
+
 export async function readAiResponse<T>(
   response: Response,
   progress: (stage: AiStage) => void,
@@ -39,7 +67,7 @@ export async function readAiResponse<T>(
   }
   // Older server versions and deterministic UI fixtures retain the JSON contract.
   if (!response.headers.get("content-type")?.startsWith("text/event-stream"))
-    return response.json().catch(() => {
+    return response.json().then(readResult<T>, () => {
       throw new AiResponseError("연결이 끊겼어요. 같은 요청으로 다시 시도해 주세요.");
     });
   const reader = response.body?.getReader();
@@ -79,14 +107,7 @@ export async function readAiResponse<T>(
         streamErrors[value.code] || "처리를 완료하지 못했어요. 같은 요청으로 다시 시도해 주세요.",
       );
     } else {
-      if (
-        typeof value.reply !== "string" ||
-        !value.reply ||
-        !Number.isInteger(value.version) ||
-        value.version < 0
-      )
-        throw new AiResponseError("답변을 확인하지 못했어요.");
-      terminal = value as T;
+      terminal = readResult<T>(value);
     }
   }
   try {

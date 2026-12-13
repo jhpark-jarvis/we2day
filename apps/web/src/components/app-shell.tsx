@@ -60,6 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={href}
                 href={href}
+                prefetch={false}
                 aria-current={active ? "page" : undefined}
                 onClick={() => {
                   if (href === "/" && pathname === "/")

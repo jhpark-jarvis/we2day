@@ -103,9 +103,9 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
       .addCookies([{ name: "we2day-theme", value: theme, domain: "127.0.0.1", path: "/" }]);
     await open(page, "/");
     const calendar = page.locator(".calendar-workspace");
-    const meeting = page.locator(".meeting-day-editor");
+    const agenda = page.getByRole("region", { name: "선택한 날짜의 약속" });
     const original = await geometry(calendar),
-      meetingOriginal = await geometry(meeting);
+      agendaOriginal = await geometry(agenda);
     const flow = () =>
       page.locator("main > *").evaluateAll((nodes) =>
         nodes.map((n) => ({
@@ -119,6 +119,7 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
     const appointments = await pause(page, "**/api/appointments?*");
     const meetings = await pause(page, "**/api/meetings?*");
     try {
+      await page.locator(".schedule-tools > summary").click();
       await page.getByRole("button", { name: "일정 새로고침", exact: true }).click();
       await Promise.all([appointments.started, meetings.started]);
       await expect(page.locator(".loading-veil:visible").first()).toBeVisible();
@@ -138,8 +139,7 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
         contentType: "application/json",
       });
       unchanged(await geometry(calendar), original);
-      unchanged(await geometry(meeting), meetingOriginal);
-      expect(await meeting.evaluate((node) => !!node.closest("[inert]"))).toBe(true);
+      unchanged(await geometry(agenda), agendaOriginal);
       await page.screenshot({
         path: info.outputPath(`calendar-pending-${width}.png`),
         fullPage: true,
@@ -150,14 +150,43 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
     }
     await expect(page.locator(".loading-veil")).toHaveCount(0);
     unchanged(await geometry(calendar), original);
-    unchanged(await geometry(meeting), meetingOriginal);
+    unchanged(await geometry(agenda), agendaOriginal);
     await appointments.remove();
     await meetings.remove();
 
     if (width === 390) {
+      await page.route("**/api/meetings?*", (request) =>
+        request.fulfill({ status: 503, json: { error: "합성 만남 조회 실패" } }),
+      );
+      await page.locator(".schedule-tools > summary").click();
+      await page.getByRole("button", { name: "일정 새로고침", exact: true }).click();
+      await expect(page.locator(".loading-veil")).toHaveCount(0);
+      await page.getByRole("button", { name: "만남 기록", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "만남 기록", exact: true });
+      const meeting = dialog.locator(".meeting-day-editor");
+      await expect(dialog.getByRole("alert")).toBeVisible();
+      await expect(meeting.locator("xpath=ancestor::*[@inert]")).toHaveCount(1);
+      await page.unroute("**/api/meetings?*");
+      const meetingRetry = await pause(page, "**/api/meetings?*");
+      try {
+        await dialog.getByRole("button", { name: "다시 불러오기" }).click();
+        await meetingRetry.started;
+        await expect(dialog.locator(".loading-veil")).toBeVisible();
+        await expect(meeting.locator("xpath=ancestor::*[@inert]")).toHaveCount(1);
+      } finally {
+        meetingRetry.release();
+      }
+      await expect(dialog.locator(".loading-veil")).toHaveCount(0);
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      await expect(meeting.locator("xpath=ancestor::*[@inert]")).toHaveCount(0);
+      await meetingRetry.remove();
+      await dialog.getByRole("button", { name: "만남 기록 닫기" }).click();
+      await expect(page.getByRole("button", { name: "만남 기록", exact: true })).toBeFocused();
+
       await page.route("**/api/appointments?*", (request) =>
         request.fulfill({ status: 503, json: { error: "합성 일정 조회 실패" } }),
       );
+      await page.locator(".schedule-tools > summary").click();
       await page.getByRole("button", { name: "일정 새로고침", exact: true }).click();
       await expect(
         page.getByRole("alert").filter({ hasText: "합성 일정 조회 실패" }),
@@ -167,6 +196,7 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
       const retryBox = await geometry(calendar);
       const retry = await pause(page, "**/api/appointments?*");
       try {
+        await page.locator(".schedule-tools > summary").click();
         await page.getByRole("button", { name: "일정 새로고침", exact: true }).click();
         await retry.started;
         unchanged(await geometry(calendar), retryBox);
@@ -180,9 +210,19 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
       await retry.remove();
     }
 
+    const monthReads: string[] = [];
+    const countMonthReads = (request: import("@playwright/test").Request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/photos" && url.searchParams.has("month"))
+        monthReads.push(url.search);
+    };
+    page.on("request", countMonthReads);
     await open(page, "/memories");
     const album = page.getByRole("region", { name: "날짜별 사진 앨범" });
     await expect(album.locator(".shared-photo-carousel article")).toHaveCount(1);
+    if (width < 841) expect(monthReads).toHaveLength(0);
+    else expect(monthReads.length).toBeGreaterThan(0);
+    page.off("request", countMonthReads);
     const albumBox = await geometry(album);
     const photos = await pause(page, "**/api/photos?*");
     try {

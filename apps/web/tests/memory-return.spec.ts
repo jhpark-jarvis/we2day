@@ -14,16 +14,11 @@ test("last-year links change album dates on the same route and survive reload", 
   await page.goto("/couple");
   await page.getByRole("button", { name: "새 공간 만들기" }).click();
   await expect(page.getByRole("button", { name: "초대 코드 만들기", exact: true })).toBeVisible();
-  const dates: string[] = [];
-  await page.route("**/api/photos?**", async (route) => {
-    expect(route.request().method()).toBe("GET");
-    const query = new URL(route.request().url()).searchParams;
-    if (query.has("month")) {
-      await route.fulfill({ json: { month: query.get("month"), days: [] } });
-      return;
-    }
-    dates.push(query.get("date") || "");
-    await route.fulfill({ json: { items: [], next_after: null } });
+  const dateRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    const date = url.searchParams.get("date");
+    if (url.pathname === "/api/photos" && date) dateRequests.push(date);
   });
   await page.goto("/memories");
   const albumDate = page.getByRole("button", { name: "앨범 날짜", exact: true });
@@ -42,7 +37,8 @@ test("last-year links change album dates on the same route and survive reload", 
       { exact: true },
     ),
   ).toBeVisible();
-  await expect.poll(() => dates.at(-1)).toBe(lastYear);
+  const album = page.getByRole("region", { name: "날짜별 사진 앨범" });
+  await expect(album.getByText("아직 이 날의 사진이 없어요.", { exact: true })).toBeVisible();
   await page.reload();
   await expect(
     albumDate.getByText(
@@ -63,7 +59,8 @@ test("last-year links change album dates on the same route and survive reload", 
       exact: true,
     }),
   ).toBeVisible();
-  await expect.poll(() => dates.at(-1)).toBe(today);
+  await expect(album.getByText("아직 이 날의 사진이 없어요.", { exact: true })).toBeVisible();
+  expect(dateRequests).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );

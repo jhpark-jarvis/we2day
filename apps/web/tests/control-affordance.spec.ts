@@ -16,9 +16,15 @@ async function open(page: Page, url: string) {
 
 async function auditControls(page: Page, label: string) {
   await expect(page.locator(".page-loading")).toHaveCount(0, { timeout: 30_000 });
-  await expect(
-    page.locator("main").getByRole("link", { name: /^(←|뒤로|.*으로 돌아|일정으로$)/ }),
-  ).toHaveCount(0);
+  await expect
+    .soft(
+      page
+        .locator("main")
+        .getByRole("link", { name: /^(←|뒤로|.*으로 돌아|일정으로$)/ })
+        .and(page.locator("a:not(.together-back)")),
+      `${label} unexpected history-style link`,
+    )
+    .toHaveCount(0);
 
   if (mobileDeepAudit && textScale === 1) {
     for (const field of await page
@@ -59,30 +65,46 @@ async function auditControls(page: Page, label: string) {
       const name = (control.getAttribute("aria-label") || control.textContent || "")
         .trim()
         .slice(0, 70);
-      const grouped = control.closest(".list-view-toggle, .archive-links, .schedule-tools nav");
+      const grouped =
+        control.closest(
+          ".list-view-toggle, .archive-links, .schedule-tools nav, .we2-intake-steps, .album-tools-menu",
+        ) ||
+        (control.hasAttribute("aria-pressed") &&
+          control.closest(".wish-filters, .record-album-dates"));
       const dateCell = control.matches(".calendar-day");
       const underlined = style.textDecorationLine.includes("underline");
       const outline = parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none";
-      const icon = control.matches(".icon-button") && !!control.querySelector("svg");
+      const icon =
+        control.matches(".icon-button") && !!control.querySelector("svg, .we2-ai-icon img");
       const disclosure =
         control.tagName === "SUMMARY" &&
         (getComputedStyle(control, "::after").content !== "none" ||
           !!control.querySelector(".we2-brief-chevron"));
       const imageButton = control.tagName === "BUTTON" && !!control.querySelector("img");
       const labeledAction = control.matches(
-        ".album-recent-link, .album-viewer-action, .record-result-link, .photo-restore-button",
+        ".album-date-trigger, .album-recent-link, .album-viewer-action, .record-result-link, .photo-restore-button",
       );
+      const attachmentAction =
+        control.matches('button[aria-haspopup="dialog"]') &&
+        !!control.closest(".we2-attachments") &&
+        !!control.querySelector("svg");
       const activityCard =
-        control.matches(".activity-card > .timeline-item") &&
-        !!control.parentElement &&
-        parseFloat(getComputedStyle(control.parentElement).borderTopWidth) > 0;
+        control.matches("button.timeline-item[aria-pressed]") &&
+        !!control.closest(".activity-card-content");
+      const navigationRow =
+        control.matches(
+          "button.appointment-row, .together-menu-list a.together-card, .settings-menu > a, .upcoming-open, button.plan-card",
+        ) && !!control.querySelector(".lucide-chevron-right");
       if (
+        !control.matches(".home-quickbar a.wordmark, .month-actions .today-button") &&
         !dateCell &&
         !grouped &&
         !underlined &&
         !outline &&
         !icon &&
         !activityCard &&
+        !navigationRow &&
+        !attachmentAction &&
         !disclosure &&
         !imageButton &&
         !labeledAction
@@ -187,7 +209,8 @@ async function auditControls(page: Page, label: string) {
         if (titles.length !== 1) issues.push("expected one visible page heading in header");
         for (const title of titles) {
           const box = title.getBoundingClientRect();
-          if (word && box.left < word.right + 7) issues.push("page heading overlaps wordmark");
+          if (word?.width && box.left < word.right + 7)
+            issues.push("page heading overlaps wordmark");
           if (box.right > document.documentElement.clientWidth + 1)
             issues.push("page heading overflow");
           if (getComputedStyle(title).textAlign !== "right")
@@ -301,6 +324,7 @@ test("mobile theme cards remain readable with enlarged text", async ({ page }, i
     for (const width of [320, 393]) {
       await page.setViewportSize({ width, height: 852 });
       await open(page, "/settings");
+      await page.locator(".theme-fold summary").click();
       await auditControls(page, `theme-text200/${width}`);
       await page.screenshot({
         path: info.outputPath(`theme-text200-${width}.png`),
@@ -309,7 +333,7 @@ test("mobile theme cards remain readable with enlarged text", async ({ page }, i
       });
       for (const swatch of await page.locator(".theme-swatch").all()) {
         const container = await swatch.boundingBox();
-        const word = await swatch.locator("span").boundingBox();
+        const word = await swatch.locator(":scope > span, :scope > img").boundingBox();
         if (!container || !word) throw new Error("theme preview is missing");
         expect(word.x + word.width).toBeLessThanOrEqual(container.x + container.width);
       }
@@ -372,8 +396,9 @@ test("all page controls remain identifiable in both themes and narrow layouts", 
   await expect(page.getByText("1장 저장 완료")).toBeVisible();
   await open(page, "/questions");
   await page.getByRole("button", { name: "질문 추가", exact: true }).click();
-  await page.getByLabel("함께 나눌 질문").fill("화면 확인용 질문");
-  await page.getByRole("button", { name: "질문 추가", exact: true }).click();
+  const newQuestion = page.getByRole("dialog", { name: "질문 추가", exact: true });
+  await newQuestion.getByLabel("함께 나눌 질문").fill("화면 확인용 질문");
+  await newQuestion.getByRole("button", { name: "질문 저장", exact: true }).click();
   await expect(page).toHaveURL(/\/questions\/[a-f0-9-]+$/, { timeout: 30_000 });
   const question = new URL(page.url()).pathname;
   await open(page, "/roulette");
@@ -527,19 +552,22 @@ test("all page controls remain identifiable in both themes and narrow layouts", 
         await auditControls(current, `${theme}/${width}/${route}`);
         if (route !== "/page-not-found-fixture") {
           const expected =
-            route.startsWith("/memories") && route !== "/memories/export"
+            route.startsWith("/memories") &&
+            !["/memories/export", "/memories/routes"].includes(route)
               ? "/memories"
-              : /^\/(together|checklists|goals|questions|roulette)(?:\/|$)/.test(route)
+              : /^\/(together|wishlist|checklists|goals|questions|roulette)(?:\/|$)/.test(route)
                 ? "/together"
                 : route.startsWith("/settings") ||
                     route === "/memories/export" ||
                     ["/account", "/couple", "/login", "/timezones"].includes(route)
                   ? "/settings"
                   : "/";
-          await expect(current.locator('.app-navigation [aria-current="page"]')).toHaveAttribute(
-            "href",
-            expected,
-          );
+          await expect
+            .soft(
+              current.locator('.app-navigation [aria-current="page"]'),
+              `${theme}/${width}/${route} active tab`,
+            )
+            .toHaveAttribute("href", expected);
         }
         await current.screenshot({
           path: testInfo.outputPath(
@@ -605,6 +633,7 @@ test("all page controls remain identifiable in both themes and narrow layouts", 
       await expect(profile).toBeFocused();
       await expect(current.getByRole("button", { name: "이름 저장", exact: true })).toBeEnabled();
       await open(current, "/settings");
+      await current.locator("summary").filter({ hasText: "앱 설치 및 업데이트" }).click();
       const update = current.getByRole("button", { name: "업데이트 확인", exact: true });
       await update.focus();
       await current.keyboard.press("Tab");

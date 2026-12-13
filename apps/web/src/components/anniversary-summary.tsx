@@ -30,7 +30,7 @@ export function AnniversarySummary({ data }: { data: AnniversaryList | null }) {
   const upcoming = data?.items.find((item) => item.days_until >= 0 && item.kind !== "relationship");
   return (
     <section className="anniversary-summary" aria-label="디데이와 기념일 요약">
-      <div>
+      <div className={!relationship && !upcoming ? "sr-only" : undefined}>
         <strong>
           {!data
             ? "우리의 기념일"
@@ -51,6 +51,7 @@ export function AnniversarySummary({ data }: { data: AnniversaryList | null }) {
       <Link
         className="icon-button"
         href="/anniversaries"
+        prefetch={false}
         aria-label="기념일 관리"
         title="기념일 관리"
       >

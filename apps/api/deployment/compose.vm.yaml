@@ -52,7 +52,15 @@ services:
     mem_limit: 192m
     memswap_limit: 320m
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |-
+          exec 3<>/dev/tcp/127.0.0.1/8000
+          printf 'GET /health/live HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nConnection: close\r\n\r\n' >&3
+          IFS=' ' read -r -t 3 protocol status reason <&3
+          [[ $$protocol == HTTP/1.[01] && $$status == 200 ]]
       interval: 30s
       timeout: 5s
       start_period: 20s
@@ -72,13 +80,21 @@ services:
       NODE_OPTIONS: --max-old-space-size=128
     ports:
       - '127.0.0.1:${WE2DAY_WEB_PORT:-3200}:3000'
-    mem_limit: 256m
-    memswap_limit: 384m
+    mem_limit: 384m
+    memswap_limit: 512m
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/login',{redirect:'manual',signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |-
+          exec 3<>/dev/tcp/127.0.0.1/3000
+          printf 'GET /login HTTP/1.1\r\nHost: 127.0.0.1:3000\r\nConnection: close\r\n\r\n' >&3
+          IFS=' ' read -r -t 4 protocol status reason <&3
+          [[ $$protocol == HTTP/1.[01] && $$status == 200 ]]
       interval: 30s
       timeout: 5s
       start_period: 30s

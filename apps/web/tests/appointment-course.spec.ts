@@ -72,7 +72,7 @@ test("appointment detail keeps the complete linked course and met-day completion
       }),
     ).toHaveAttribute("href", /^nmap:\/\/search\?/);
   }
-  await expect(course.locator(".visit-state").first()).toHaveText("예정");
+  await expect(course.locator(".visit-choice option:checked").first()).toHaveText("예정");
   await page.screenshot({ path: info.outputPath("appointment-course.png"), fullPage: true });
   if (info.project.name.includes("safari")) {
     await page.setViewportSize({ width: 320, height: 780 });
@@ -81,8 +81,8 @@ test("appointment detail keeps the complete linked course and met-day completion
     );
     await page.screenshot({ path: info.outputPath("appointment-course-320.png"), fullPage: true });
   }
-  await course.getByRole("button", { name: "건너뜀", exact: true }).first().click();
-  await expect(course.locator(".visit-state").first()).toHaveText("건너뜀");
+  await course.getByRole("combobox").first().selectOption("skipped");
+  await expect(course.locator(".visit-choice option:checked").first()).toHaveText("건너뜀");
   await detail("같은 날 다른 약속");
   await expect(course.locator(".course-stop")).toHaveCount(1);
   await calendar();
@@ -93,9 +93,13 @@ test("appointment detail keeps the complete linked course and met-day completion
   await expect(page.getByText("만남 기록을 저장했어요.", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "만남 기록 닫기", exact: true }).click();
   await detail("합성 전체 코스");
-  await expect(course.locator(".visit-state")).toHaveText(["방문 완료", "방문 완료", "방문 완료"]);
-  await course.getByRole("button", { name: "방문 완료", exact: true }).first().click();
-  await expect(course.locator(".visit-state").first()).toHaveText("예정");
+  await expect(course.locator(".visit-choice option:checked")).toHaveText([
+    "방문 완료",
+    "방문 완료",
+    "방문 완료",
+  ]);
+  await course.getByRole("combobox").first().selectOption("planned");
+  await expect(course.locator(".visit-choice option:checked").first()).toHaveText("예정");
   await calendar();
   await page.getByRole("button", { name: "만남 기록", exact: true }).click();
   await dialog.getByLabel("이 날 만났어요", { exact: true }).uncheck();
@@ -103,7 +107,11 @@ test("appointment detail keeps the complete linked course and met-day completion
   await expect(page.getByText("만남 기록을 저장했어요.", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "만남 기록 닫기", exact: true }).click();
   await detail("합성 전체 코스");
-  await expect(course.locator(".visit-state")).toHaveText(["예정", "방문 완료", "방문 완료"]);
+  await expect(course.locator(".visit-choice option:checked")).toHaveText([
+    "예정",
+    "방문 완료",
+    "방문 완료",
+  ]);
   await page.route("**/api/appointments/*/course", (route) =>
     route.fulfill({ status: 503, json: { error: "합성 코스 조회 실패" } }),
   );

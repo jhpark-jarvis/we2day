@@ -81,14 +81,25 @@ export function AppointmentCourse({
               zones={zones}
               onRefreshPlan={() => setRevision((value) => value + 1)}
               extraActions={
-                <Link
-                  className="icon-button"
-                  href={`/plans?item=${plan.id}`}
-                  aria-label="코스 수정"
-                  title="코스 수정"
-                >
-                  <Pencil size={19} aria-hidden="true" />
-                </Link>
+                <>
+                  <Link
+                    className="icon-button"
+                    href={`/today?date=${date}&plan=${plan.id}`}
+                    prefetch={false}
+                    aria-label="코스 크게 보기"
+                    title="코스 크게 보기"
+                  >
+                    <Route size={19} aria-hidden="true" />
+                  </Link>
+                  <Link
+                    className="icon-button"
+                    href={`/plans?item=${plan.id}`}
+                    aria-label="코스 수정"
+                    title="코스 수정"
+                  >
+                    <Pencil size={19} aria-hidden="true" />
+                  </Link>
+                </>
               }
             />
             {JSON.stringify(plan.content) !== JSON.stringify(plan.published_content) && (

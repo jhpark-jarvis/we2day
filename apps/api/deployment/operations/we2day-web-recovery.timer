@@ -1,0 +1,11 @@
+[Unit]
+Description=Check WE2DAY web for a persistent transport failure
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+Unit=we2day-web-recovery.service
+
+[Install]
+WantedBy=timers.target

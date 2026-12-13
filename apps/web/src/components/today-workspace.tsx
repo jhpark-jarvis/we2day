@@ -10,18 +10,20 @@ import { planBudget } from "@/lib/timeline";
 import type { TimezoneView } from "@/lib/timezones";
 export function TodayWorkspace({
   plans,
+  initialPlan,
   date,
   zones = null,
   today,
   site,
 }: {
   plans: DatePlan[];
+  initialPlan?: string;
   date: string;
   zones?: TimezoneView | null;
   today: string;
   site: string;
 }) {
-  const [selected, setSelected] = useState(plans[0]?.id || "");
+  const [selected, setSelected] = useState(initialPlan || plans[0]?.id || "");
   const [step, setStep] = useState(0);
   const [notice, setNotice] = useState("");
   const plan = plans.find((p) => p.id === selected);
@@ -99,10 +101,6 @@ export function TodayWorkspace({
         selectedContent={
           current && (
             <section className="timeline-focus" aria-label="살펴보는 활동">
-              <p className="eyebrow">
-                {step + 1} / {content.activities.length} · {current.time || "시간 미정"}
-              </p>
-
               <LocalAppointmentTime date={content.date} time={current.time} zones={zones} />
 
               {current.note && <p className="preserve-lines">{current.note}</p>}

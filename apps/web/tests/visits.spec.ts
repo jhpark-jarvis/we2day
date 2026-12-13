@@ -56,69 +56,48 @@ test("activity cards show latest publication and handle shared state conflicts a
     await open(page, `/today?date=${date}`);
     const initialProgress = page.getByRole("region", { name: "데이트 활동", exact: true });
     await expect(initialProgress.getByRole("alert")).toBeVisible();
-    await expect(initialProgress.locator(".visit-state").first()).toHaveText("확인 필요");
-    await expect(
-      initialProgress.getByRole("button", { name: "방문 완료", exact: true }).first(),
-    ).toBeDisabled();
+    await expect(initialProgress.locator(".visit-choice option:checked").first()).toHaveText(
+      "확인 필요",
+    );
+    await expect(initialProgress.getByRole("combobox").first()).toBeDisabled();
     await page.unroute("**/api/visits?*");
     await initialProgress
       .getByRole("button", { name: "최신 방문 진행 불러오기", exact: true })
       .click();
-    await expect(initialProgress.locator(".visit-state").first()).toHaveText("예정");
+    await expect(initialProgress.locator(".visit-choice option:checked").first()).toHaveText(
+      "예정",
+    );
     for (const view of [page, partner]) {
       await open(view, `/today?date=${date}`);
-      await expect(
-        view
-          .getByRole("group", { name: "합성 산책 방문 상태" })
-          .getByRole("button", { name: "건너뜀", exact: true }),
-      ).toHaveAttribute("aria-pressed", "false");
+      await expect(view.getByRole("combobox", { name: "합성 산책 방문 상태" })).toHaveValue(
+        "planned",
+      );
     }
-    const a = page.getByRole("group", { name: "합성 산책 방문 상태" });
-    const b = partner.getByRole("group", { name: "합성 산책 방문 상태" });
-    await a.getByRole("button", { name: "방문 완료", exact: true }).click();
-    await expect(a.getByRole("button", { name: "방문 완료", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await b.getByRole("button", { name: "건너뜀", exact: true }).click();
+    const a = page.getByRole("combobox", { name: "합성 산책 방문 상태" });
+    const b = partner.getByRole("combobox", { name: "합성 산책 방문 상태" });
+    await a.selectOption("visited");
+    await expect(a).toHaveValue("visited");
+    await b.selectOption("skipped");
     await expect(partner.getByRole("alert").filter({ hasText: "다른 곳에서" })).toBeVisible();
     await partner.getByRole("button", { name: "최신 방문 진행 불러오기", exact: true }).click();
-    await expect(b.getByRole("button", { name: "방문 완료", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await b.getByRole("button", { name: "건너뜀", exact: true }).click();
-    await expect(b.getByRole("button", { name: "건너뜀", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await expect(b).toHaveValue("visited");
+    await b.selectOption("skipped");
+    await expect(b).toHaveValue("skipped");
     await page.getByRole("button", { name: "최신 방문 진행 불러오기", exact: true }).click();
-    await expect(a.getByRole("button", { name: "건너뜀", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await expect(a).toHaveValue("skipped");
     await page.route("**/api/visits?*", (route) =>
       route.fulfill({ status: 503, json: { error: "합성 방문 상태 연결 실패" } }),
     );
-    await a.getByRole("button", { name: "건너뜀", exact: true }).click();
+    await a.selectOption("planned");
     await expect(
       page.getByRole("button", { name: "같은 변경 다시 시도", exact: true }),
     ).toBeVisible();
-    await expect(a.getByRole("button", { name: "건너뜀", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await expect(a).toHaveValue("skipped");
     await page.unroute("**/api/visits?*");
     await page.getByRole("button", { name: "같은 변경 다시 시도", exact: true }).click();
-    await expect(a.getByRole("button", { name: "건너뜀", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
-    await a.getByRole("button", { name: "방문 완료", exact: true }).click();
-    await expect(a.getByRole("button", { name: "방문 완료", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await expect(a).toHaveValue("planned");
+    await a.selectOption("visited");
+    await expect(a).toHaveValue("visited");
     await open(page, "/plans");
     await page.locator("button.plan-card").filter({ hasText: "합성 방문 플랜" }).click();
     await page.getByLabel("활동 1 이름").fill("변경한 합성 활동");
@@ -127,25 +106,19 @@ test("activity cards show latest publication and handle shared state conflicts a
     await confirmPlanAndReopen(page);
     await expect(page.getByText("확정됨", { exact: true })).toBeVisible();
     await open(page, `/today?date=${date}`);
-    await expect(
-      page
-        .getByRole("group", { name: "변경한 합성 활동 방문 상태" })
-        .getByRole("button", { name: "건너뜀", exact: true }),
-    ).toHaveAttribute("aria-pressed", "false");
-    await b.getByRole("button", { name: "건너뜀", exact: true }).click();
+    await expect(page.getByRole("combobox", { name: "변경한 합성 활동 방문 상태" })).toHaveValue(
+      "planned",
+    );
+    await b.selectOption("skipped");
     await expect(
       partner.getByRole("alert").filter({ hasText: "확정 내용이 바뀌었어요" }),
     ).toBeVisible();
     await partner.getByRole("button", { name: "확정 플랜 새로고침", exact: true }).click();
+    await expect(partner.getByRole("combobox", { name: "변경한 합성 활동 방문 상태" })).toHaveValue(
+      "planned",
+    );
     await expect(
-      partner
-        .getByRole("group", { name: "변경한 합성 활동 방문 상태" })
-        .getByRole("button", { name: "건너뜀", exact: true }),
-    ).toHaveAttribute("aria-pressed", "false");
-    await expect(
-      partner
-        .getByRole("group", { name: "변경한 합성 활동 방문 상태" })
-        .getByRole("button", { name: "방문 완료", exact: true }),
+      partner.getByRole("combobox", { name: "변경한 합성 활동 방문 상태" }),
     ).toBeEnabled();
     await expect(
       partner.getByRole("button", { name: "같은 변경 다시 시도", exact: true }),

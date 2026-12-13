@@ -461,6 +461,20 @@ SQL의 행 수와 파일 해시가 일치한 뒤에도 다음 단계를 확인�
 
 자료 감사 보고서가 아직 유효하더라도 감사 타이머가 꺼졌거나 최근 실행이 실패하면 상태 점검은 이상으로 표시합니다. 설치 후에는 단발 수동 실행 결과와 실제 예약 실행 결과를 각각 확인하세요. 점검 서비스 자체의 예약은 `systemctl is-active we2day-monitor.timer`로 별도 확인합니다.
 
+### 웹 무응답 자동 복구
+
+[자동 복구 서비스](../apps/api/deployment/operations/we2day-web-recovery.service)는 VM의 기본 Compose 프로젝트 `we2day`와 `127.0.0.1:3200`을 사용합니다. [스크립트](../apps/api/deployment/operations/web_recovery.py)를 `/opt/we2day-web-recovery/web_recovery.py`에 root 소유·0644로 설치하고, 서비스와 [타이머](../apps/api/deployment/operations/we2day-web-recovery.timer)를 `/etc/systemd/system/`에 설치합니다. VM의 Docker 소켓에 접근하는 운영 계정이 `ubuntu`와 다르면 서비스의 `User`를 해당 계정으로 지정합니다. `systemd-analyze verify`와 `daemon-reload` 후 서비스를 수동으로 실행해 journal의 `healthy`를 확인하고 타이머를 활성화합니다.
+
+타이머는 약 1분마다 점검합니다. 실행 중인 웹의 Docker 상태 검사 연속 실패, 직접 연결·응답 실패 2회, 정상 API를 확인한 뒤 같은 웹 컨테이너만 재시작합니다. 일시 정지·교체·수동 중지된 컨테이너는 그대로 둡니다. 재시작 시도는 30분에 한 번으로 제한하고, 복구 확인 전에는 같은 장애에 대해 다시 시도하지 않습니다. `journalctl -u we2day-web-recovery.service`에서 `restart_attempt`, `restart_requested`, `recovered` 및 실패 원인을 확인할 수 있습니다. `restart_attempt`에는 호스트 부하와 웹 자원 사용 지표가 남습니다.
+
+운영 점검에서 이 기능을 감시하려면 `config.json`의 `timers`에 `we2day-web-recovery.timer`를 추가합니다. 웹 계획 점검이나 롤백 중에는 이 타이머를 중지하고, 웹 건강 상태를 확인한 뒤 다시 활성화합니다. 기능 전체를 되돌릴 때는 타이머를 비활성화하고 두 unit을 제거한 뒤 `daemon-reload`를 실행합니다. 점검을 중지해도 실행 중인 웹은 계속 서비스됩니다.
+
+### 소형 VM의 디스크 스왑 절감
+
+[zswap 서비스](../apps/api/deployment/operations/we2day-zswap.service)는 의도적으로 zswap이 꺼져 있고 기본 캐시 상한이 20%인 VM에서 검토용으로 제공됩니다. 스왑 파일이 활성 상태이고 커널이 zswap을 제공하는지 먼저 확인합니다. 서비스는 기존 압축기를 사용해 압축 캐시 상한을 RAM의 10%로 설정합니다. 검증할 때 `/proc/vmstat`의 `zswpout`, `pswpout`, `zswpwb` 변화와 `/proc/meminfo`의 `Zswap`, `Zswapped`, 웹·API 상태를 함께 대조합니다.
+
+대상 호스트의 초기 상태가 위 조건과 일치할 때만 unit을 설치하고 검증합니다. `systemctl disable --now we2day-zswap.service`로 이 호스트의 초기 설정으로 되돌릴 수 있습니다. 롤백 중 기존 압축 페이지는 자연스럽게 빠지므로 스왑 파일을 중지할 필요가 없습니다.
+
 ### 백업 정리와 복구 경계
 
 일별7·주별4 보관 후보는 계속 계산합니다. 별도 복구키 보관과 복구 검토를 완료하기 전 사본 자동 삭제는 활성화하지 않습니다. 사진 잔여 후보도 자동 삭제하지 않으며, 실제 운영 자료와 확인한 뒤 기존 사진 수명주기 절차로 처리합니다. 손상 사본 발견 시 다른 정상 사본도 보존합니다.

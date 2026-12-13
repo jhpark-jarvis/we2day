@@ -1,0 +1,17 @@
+[Unit]
+Description=Recover WE2DAY web if independently verified unresponsive
+After=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+ExecStart=/usr/bin/python3 /opt/we2day-web-recovery/web_recovery.py --state /var/lib/we2day-web-recovery/state.json
+TimeoutStartSec=60s
+StateDirectory=we2day-web-recovery
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077

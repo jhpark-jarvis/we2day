@@ -1,0 +1,16 @@
+[Unit]
+Description=Bound the compressed swap cache on the WE2DAY micro VM
+ConditionPathExists=/sys/module/zswap/parameters/enabled
+ConditionPathExists=/sys/module/zswap/parameters/max_pool_percent
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'echo 10 > /sys/module/zswap/parameters/max_pool_percent; echo 1 > /sys/module/zswap/parameters/enabled'
+ExecStop=/bin/sh -ec 'echo 0 > /sys/module/zswap/parameters/enabled; echo 20 > /sys/module/zswap/parameters/max_pool_percent'
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -107,6 +107,7 @@ test("device push explicit permission, retry, revoke and logout", async ({
   await page.getByRole("button", { name: "로그인", exact: true }).click();
   await expect(page).toHaveURL(/\/account$/);
   await page.goto("/settings");
+  await page.locator("summary").filter({ hasText: "푸시 알림" }).click();
   const panel = page.getByRole("region", { name: "이 기기의 알림", exact: true });
   await expect(panel.getByRole("button", { name: "이 기기에서 알림 켜기" })).toBeEnabled();
   expect(

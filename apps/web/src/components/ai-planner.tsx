@@ -4,12 +4,13 @@ import {
   ArrowDown,
   Bookmark,
   CalendarDays,
-  Check,
   ChevronDown,
+  ChevronLeft,
   History,
   LoaderCircle,
   MapPin,
   MessageSquarePlus,
+  Plus,
   RotateCw,
   Send,
   X,
@@ -297,7 +298,7 @@ function CandidateList({
               title="코스에 반영"
               onClick={() => select(candidate)}
             >
-              <Check size={18} aria-hidden="true" />
+              <Plus size={18} aria-hidden="true" />
             </button>
           </div>
         </article>
@@ -577,7 +578,6 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
     const next: Message[] = [...messages, { id: crypto.randomUUID(), role: "user", content }];
     const brief =
       submittedBrief || (retry.current?.text === content ? retry.current.brief : undefined);
-    setChosenPlaces(chosen);
     setPending(true);
     setProgressStage("accepted");
     setPendingText(content);
@@ -631,6 +631,7 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
         setProgressStage,
         controller.signal,
       );
+      setChosenPlaces(chosen);
       conversation.current.version = result.version;
       if (newDraftId.current === conversation.current.id) newDraftId.current = crypto.randomUUID();
       retry.current = null;
@@ -785,6 +786,9 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
       <section ref={chatRef} className="we2-chat" aria-label="위투 AI 대화">
         <header className="we2-chat-header">
           <div>
+            <Link className="icon-button ai-home" aria-label="일정 홈" href="/" prefetch={false}>
+              <ChevronLeft size={20} aria-hidden="true" />
+            </Link>
             <We2AiIcon size={28} />
             <strong>위투 AI</strong>
           </div>
@@ -821,7 +825,7 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
             <AiConnectionRetry />
           </div>
         )}
-        {planningContext && messages.length > 0 && <IntakeSummary context={planningContext} />}
+
         <div
           ref={logRef}
           tabIndex={-1}
@@ -1041,6 +1045,7 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
         </div>
         <div className="we2-input-area">
           <div className="we2-attachments">
+            {planningContext && messages.length > 0 && <IntakeSummary context={planningContext} />}
             <button
               type="button"
               className="text-button"
@@ -1092,12 +1097,13 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
             {proposal && (
               <button
                 type="button"
-                className="icon-button we2-course-jump"
+                className="text-button we2-course-jump"
                 title="코스 보기"
                 aria-label="코스 보기"
                 onClick={() => reveal(proposalRef.current)}
               >
-                <ArrowDown size={19} aria-hidden="true" />
+                <ArrowDown size={16} aria-hidden="true" />
+                초안 {proposal.activities.length}
               </button>
             )}
           </div>
@@ -1343,20 +1349,25 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
         >
           <div className="we2-dialog-body">
             {!locationPicker && (
-              <div className="we2-place-tabs">
-                {(["favorite", "wish"] as const).map((source) => (
-                  <button
-                    key={source}
-                    type="button"
-                    className="text-button"
-                    aria-pressed={placeSource === source}
-                    disabled={loadingPlaces || busy}
-                    onClick={() => void loadPlaces(source)}
-                  >
-                    {source === "favorite" ? "자주 가는 곳" : "위시"}
-                  </button>
-                ))}
-              </div>
+              <>
+                <p className="settings-hint">
+                  선택한 장소를 대화에 참고해요. 코스에는 자동으로 추가되지 않아요.
+                </p>
+                <div className="we2-place-tabs">
+                  {(["favorite", "wish"] as const).map((source) => (
+                    <button
+                      key={source}
+                      type="button"
+                      className="text-button"
+                      aria-pressed={placeSource === source}
+                      disabled={loadingPlaces || busy}
+                      onClick={() => void loadPlaces(source)}
+                    >
+                      {source === "favorite" ? "자주 가는 곳" : "위시"}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
             <p className="settings-hint">
               {locationPicker

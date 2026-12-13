@@ -133,6 +133,7 @@ export function PhotoCard({
   onSelect,
   authorName,
   albumPhotos,
+  onViewerReturn,
   albumNames,
 }: {
   photo: SharedPhoto;
@@ -144,6 +145,7 @@ export function PhotoCard({
   onSelect?: () => void;
   authorName?: string;
   albumPhotos?: SharedPhoto[];
+  onViewerReturn?: (id: string) => void;
   albumNames?: Record<string, string>;
 }) {
   const [now, setNow] = useState(0);
@@ -175,7 +177,8 @@ export function PhotoCard({
       return () => {
         const button = opener.current;
         requestAnimationFrame(() => {
-          if (button?.isConnected) button.focus({ preventScroll: true });
+          if (button?.isConnected && !button.closest("[inert]"))
+            button.focus({ preventScroll: true });
         });
       };
     if (viewer.current?.open) viewer.current.close();
@@ -195,7 +198,8 @@ export function PhotoCard({
       alt={photo.caption || `${photo.date} 함께한 날의 사진`}
       width={photo.width}
       height={photo.height}
-      loading="lazy"
+      loading={albumPhotos?.[0]?.id === photo.id ? "eager" : "lazy"}
+      fetchPriority={albumPhotos?.[0]?.id === photo.id ? "high" : "auto"}
       onError={() => setImageError(true)}
     />
   );
@@ -218,17 +222,54 @@ export function PhotoCard({
             {onSelect ? (
               thumbnail
             ) : albumPhotos || trash ? (
-              <button
-                ref={opener}
-                type="button"
-                className={trash ? "photo-trash-preview" : "album-photo-open"}
-                aria-label="사진 크게 보기"
-                title={photo.caption || "사진 크게 보기"}
-                disabled={imageError}
-                onClick={() => showPhoto(photo.id)}
-              >
-                {thumbnail}
-              </button>
+              <>
+                <button
+                  ref={opener}
+                  type="button"
+                  className={trash ? "photo-trash-preview" : "album-photo-open"}
+                  aria-label="사진 크게 보기"
+                  title={photo.caption || "사진 크게 보기"}
+                  disabled={imageError}
+                  onClick={() => showPhoto(photo.id)}
+                >
+                  {thumbnail}
+                </button>
+                {albumPhotos && (
+                  <fieldset className="photo-image-actions album-direct" aria-label="사진 작업">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="전체 화면"
+                      aria-label="전체 화면"
+                      disabled={imageError}
+                      onClick={() => showPhoto(photo.id)}
+                    >
+                      <Maximize2 size={18} aria-hidden="true" />
+                    </button>
+                    <a
+                      className="icon-button"
+                      href={imagePath}
+                      download={`we2day-${photo.date}.webp`}
+                      title="저장된 압축본 내려받기"
+                      aria-label="저장된 압축본 내려받기"
+                    >
+                      <Download size={18} aria-hidden="true" />
+                    </a>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="사진 휴지통으로 이동"
+                      aria-label="사진 휴지통으로 이동 확인"
+                      onClick={() => {
+                        showPhoto(photo.id);
+                        setViewerPanel("more");
+                      }}
+                    >
+                      <Trash2 size={18} aria-hidden="true" />
+                    </button>
+                  </fieldset>
+                )}
+              </>
             ) : (
               <>
                 <fieldset className="photo-image-actions" aria-label="사진 작업">
@@ -285,8 +326,9 @@ export function PhotoCard({
             aria-label="사진 크게 보기"
             onClose={(event) => {
               if (event.target !== event.currentTarget) return;
+              if (viewing && viewing !== photo.id) onViewerReturn?.(viewing);
+              else opener.current?.focus({ preventScroll: true });
               setViewing(undefined);
-              opener.current?.focus({ preventScroll: true });
             }}
           >
             {albumPhotos && <p className="album-viewer-date">{activePhoto.date}</p>}

@@ -35,6 +35,14 @@ const server = http.createServer(async (req, res) => {
       else if (mode === "선택오류")
         item.res.end(frame("error", { code: "ai_selection_failed", status: 502 }));
       else if (mode === "끊김") item.res.destroy();
+      else if (mode === "형식오류")
+        item.res.end(
+          frame("result", {
+            reply: "표시하면 안 되는 응답",
+            version: item.body.version + 1,
+            plan: { activities: null, preparation: [] },
+          }),
+        );
       else {
         const result = {
           reply: "합성 장소 후보를 확인해 주세요.",
@@ -76,7 +84,7 @@ const server = http.createServer(async (req, res) => {
   const body = raw.length ? JSON.parse(raw.toString()) : null;
   const mode = body?.messages
     ?.at(-1)
-    ?.content?.match(/^합성 SSE (정상|실패|선택오류|끊김|중단|구버전)$/)?.[1];
+    ?.content?.match(/^합성 SSE (정상|실패|선택오류|형식오류|끊김|중단|구버전)$/)?.[1];
   if (req.url === "/ai/planner" && mode) {
     if (
       req.headers.accept !== "text/event-stream" ||

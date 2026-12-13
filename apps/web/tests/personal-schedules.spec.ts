@@ -173,6 +173,8 @@ test("personal schedules share read access, restrict edits and keep independent 
       .getByRole("dialog", { name: "개인 일정 삭제 확인", exact: true })
       .getByRole("button", { name: "삭제", exact: true })
       .click();
+    await expect(partner.locator(".month-calendar")).toBeVisible();
+    await expect(partner.getByRole("button", { name: /상대방 개인 일정/ })).toHaveCount(0);
     await open(page, `/?date=${date}`);
     await page.getByRole("button", { name: /개인 일정 합성 예시/ }).click();
     await page.getByRole("button", { name: "개인 일정 수정", exact: true }).click();

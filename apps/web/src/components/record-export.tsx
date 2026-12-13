@@ -78,8 +78,11 @@ export function RecordExport({ today }: { today: string }) {
           void download();
         }}
       >
-        <fieldset className="record-search-fields" disabled={pending}>
-          <label>
+        <fieldset
+          className="search-fields record-search-fields record-export-fields"
+          disabled={pending}
+        >
+          <label className="auth-field">
             내보낼 기록 종류
             <select
               value={kind}
@@ -122,7 +125,7 @@ export function RecordExport({ today }: { today: string }) {
               ))}
             </select>
           </label>
-          <label>
+          <label className="auth-field">
             사본 시작일
             <input
               type="date"
@@ -136,7 +139,7 @@ export function RecordExport({ today }: { today: string }) {
               }}
             />
           </label>
-          <label>
+          <label className="auth-field">
             사본 종료일
             <input
               type="date"
@@ -151,7 +154,7 @@ export function RecordExport({ today }: { today: string }) {
             />
           </label>
           {(kind === "date_reports" || kind === "question_answers") && (
-            <label>
+            <label className="annual-option">
               <input
                 type="checkbox"
                 checked={personal}
@@ -181,7 +184,7 @@ export function RecordExport({ today }: { today: string }) {
             포함하지 않으니 날짜별 앨범에서 선택 ZIP을 따로 받아 주세요. 앱으로 가져오기·자동 복원은
             아직 제공하지 않아요.
           </p>
-          <label>
+          <label className="annual-option">
             <input
               type="checkbox"
               checked={confirmed}

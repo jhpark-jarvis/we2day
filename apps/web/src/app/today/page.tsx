@@ -9,7 +9,7 @@ import { section, type TodayRead } from "@/lib/page-reads";
 export default async function TodayPage({
   searchParams,
 }: {
-  searchParams: Promise<{ date?: string; offset?: string }>;
+  searchParams: Promise<{ date?: string; offset?: string; plan?: string }>;
 }) {
   const query = await searchParams;
   const date =
@@ -59,8 +59,9 @@ export default async function TodayPage({
       )}
       {couple.data ? (
         <TodayWorkspace
-          key={`${date}:${offset}:${plans.data?.map((plan) => `${plan.id}:${plan.published_revision}`).join(",")}`}
+          key={`${date}:${offset}:${plans.data?.find((p) => p.id === query.plan)?.id || ""}:${plans.data?.map((plan) => `${plan.id}:${plan.published_revision}`).join(",")}`}
           plans={plans.data || []}
+          initialPlan={plans.data?.find((p) => p.id === query.plan)?.id}
           date={date}
           today={seoulToday()}
           site={getAuthConfig()?.site || ""}

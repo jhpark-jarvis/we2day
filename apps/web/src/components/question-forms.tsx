@@ -55,7 +55,7 @@ export function QuestionForm({ date }: { date: string }) {
         </div>
         <p className="settings-hint">저장한 질문은 수정할 수 없어요.</p>
         <button className="primary-button" type="submit">
-          질문 추가
+          질문 저장
         </button>
       </fieldset>
       {error && (

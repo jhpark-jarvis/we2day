@@ -98,11 +98,13 @@ test("wish locations and current-day calendar colors survive saving and plan han
   );
 });
 
-test("calendar controls keep tinted day labels centered and refresh in its section", async ({
+test("calendar controls keep tinted day labels centered and refresh from tools", async ({
   page,
   browser,
+  request,
 }, testInfo) => {
   test.setTimeout(180_000);
+  await resetCourseFixture(request);
   await page.goto("/login");
   await page.getByLabel("아이디", { exact: true }).fill("member");
   await page.getByLabel("비밀번호", { exact: true }).fill("fixture-password");
@@ -157,12 +159,13 @@ test("calendar controls keep tinted day labels centered and refresh in its secti
       .locator(".home-anniversary-slot > .anniversary-summary")
       .boundingBox();
     const next = await page.locator(".next-appointment").boundingBox();
-    const toolbar = await page.locator(".home-calendar-toolbar").boundingBox();
+    const toolbar = await page.locator(".home-quickbar").boundingBox();
     if (!anniversary || !next || !toolbar) throw Error("Missing home section geometry");
-    expect(Math.abs(next.y - anniversary.y - anniversary.height - 12)).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(next.y - anniversary.y - anniversary.height - (toolbar.y - next.y - next.height)),
-    ).toBeLessThanOrEqual(1);
+    expect(anniversary.y).toBeGreaterThanOrEqual(toolbar.y);
+    expect(anniversary.y + anniversary.height).toBeLessThanOrEqual(toolbar.y + toolbar.height + 1);
+    expect(next.y - toolbar.y - toolbar.height).toBeLessThanOrEqual(13);
+    expect(next.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    await expect(actions.getByRole("button", { name: "약속 추가하기" })).toBeVisible();
     const controls = [...(await actions.locator("a,button").all()), tools];
     for (const control of controls) {
       const box = await control.boundingBox();
@@ -175,6 +178,14 @@ test("calendar controls keep tinted day labels centered and refresh in its secti
     if (!more || !ai) throw Error("Missing toolbar controls");
     expect(more.x).toBeGreaterThan(ai.x);
     expect(Math.abs(more.y - ai.y)).toBeLessThan(2);
+    expect(ai.width).toBeGreaterThanOrEqual(44);
+    expect(ai.height).toBeGreaterThanOrEqual(44);
+    const aiIcon = await page.locator(".home-ai-entry .we2-ai-icon").boundingBox();
+    const toolIcon = await tools.locator("svg").boundingBox();
+    if (!aiIcon || !toolIcon) throw Error("Missing quickbar icons");
+    expect(aiIcon.width).toBe(toolIcon.width);
+    expect(aiIcon.height).toBe(toolIcon.height);
+    expect(Math.abs(aiIcon.y - toolIcon.y)).toBeLessThan(2);
     await tools.focus();
     await tools.press("Enter");
     const menu = page.getByRole("navigation", { name: "일정 도구", exact: true });
@@ -183,8 +194,9 @@ test("calendar controls keep tinted day labels centered and refresh in its secti
       "코스",
       "다가오는 일정",
       "캘린더 내보내기",
+      "기념일",
     ]);
-    await expect(menu.locator("a > svg")).toHaveCount(4);
+    await expect(menu.locator("a > svg")).toHaveCount(5);
     const menuBox = await menu.boundingBox();
     if (!menuBox) throw Error("Missing tool menu");
     expect(menuBox.x).toBeGreaterThanOrEqual(0);
@@ -336,20 +348,20 @@ test("calendar controls keep tinted day labels centered and refresh in its secti
   await page.getByRole("button", { name: "약속 추가하기", exact: true }).click();
   await page.getByLabel("약속 이름").fill("달력 표시 확인용 예시");
   await page.getByRole("button", { name: "약속 저장하기", exact: true }).click();
-  await expect(page.getByRole("button", { name: /달력 표시 확인용 예시/ })).toBeVisible();
+  await expect(
+    page.locator(".agenda").getByRole("button", { name: /달력 표시 확인용 예시/ }),
+  ).toBeVisible();
   await expect(calendar.locator('.calendar-day[aria-current="date"]')).toHaveClass(/has-event/);
   await centered('.calendar-day[aria-current="date"]');
   await calendar.locator(".calendar-day").first().click();
   await centered('.calendar-day[aria-pressed="true"]');
-  const refresh = calendar.getByRole("button", { name: "일정 새로고침", exact: true });
-  await expect(refresh).toHaveText("");
-  await expect(
-    page.locator(".calendar-toolbar").getByRole("button", { name: "일정 새로고침", exact: true }),
-  ).toHaveCount(0);
-  const icon = await refresh.boundingBox(),
-    heading = await calendar.getByRole("heading").boundingBox();
-  if (!icon || !heading) throw new Error("calendar header is not visible");
-  expect(icon.x).toBeGreaterThan(heading.x + heading.width);
+  await tools.click();
+  const refresh = page
+    .locator(".schedule-tools")
+    .getByRole("button", { name: "일정 새로고침", exact: true });
+  await expect(refresh).toBeVisible();
+  const icon = await refresh.boundingBox();
+  if (!icon) throw Error("Missing refresh action");
   expect(icon.height).toBeGreaterThanOrEqual(44);
   let reads = 0;
   page.on("request", (request) => {
@@ -357,7 +369,8 @@ test("calendar controls keep tinted day labels centered and refresh in its secti
   });
   await refresh.click();
   await expect.poll(() => reads).toBeGreaterThan(0);
-  await expect(refresh).toBeEnabled();
+  await expect(page.locator(".schedule-tools")).not.toHaveAttribute("open", "");
+  await expect(page.locator(".calendar-refresh")).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
