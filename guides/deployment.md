@@ -204,7 +204,7 @@ docker compose --profile reminders run --rm --no-deps -T reminder-worker \
 
    예약마다 정지된 전용 컨테이너를 다시 시작합니다. 설정 파일을 교체하면 다음 실행에서 컨테이너를 다시 만듭니다. 변경한 이미지는 고유한 새 태그나 digest로 지정하고 `.env`에 반영합니다. 실행 중인 컨테이너나 예상과 다른 서비스는 건드리지 않습니다. 실패하면 `systemctl status we2day-reminders.service`를 확인합니다. 결과가 불명확할 때 수동으로 재발송하지 마세요. `sudo systemctl disable --now we2day-reminders.timer`로 후속 예약을 중지할 수 있습니다.
 
-   `/run/we2day-reminders/minute-*.json`에 실행 시간, 재사용 여부, 사용 가능 메모리와 VM 전체 CPU·스왑 지표를 최대 60개 슬롯에 순환 기록합니다. `batch`는 실행 중, `interval`은 직전 종료 이후의 변화입니다. 재부팅하면 사라지며 누락된 구간은 0으로 간주하지 않습니다.
+   `/run/we2day-reminders/minute-*.json`에 최근 60회의 실행 시간, 재사용 여부, 사용 가능 메모리와 VM 전체 CPU·스왑 지표를 순환 기록합니다. 같은 분에 종료된 실행도 따로 남습니다. `ts`는 종료 시각(Unix 초), `batch`는 실행 중, `interval`은 직전 종료 이후의 변화입니다. 재부팅하면 사라지며 누락된 구간은 0으로 간주하지 않습니다.
 
 6. 각 기기의 **설정 → 이 기기의 알림 → 일정·기념일 알림**을 직접 켭니다. 등록 갱신은 같은 기기 키의 기존 선택을 유지하며, 키가 바뀌거나 만료 후 새 등록이면 자동 알림은 다시 꺼짐부터 시작합니다. 자동 알림만 끄면 수동 테스트 구독은 유지합니다.
 

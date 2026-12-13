@@ -120,6 +120,18 @@ def test_metrics_bounded_and_best_effort(setup, monkeypatch):
     assert last["batch"]["iowait_pct"] == 5
     assert last["batch"]["steal_pct"] == 20
     assert last["batch"]["pswpin"] == 3
+    batch.record({"ts": 3619}, sample)
+    successor = json.loads(Path("minute-01.json").read_text())
+    assert successor["interval_s"] == 19
+    assert json.loads(Path("minute-00.json").read_text()) == last
     assert not batch.delta(latest, sample)
     monkeypatch.setattr(batch, "RUNTIME", setup / "missing")
     batch.record({"ts": 3700}, sample)
+
+
+def test_metric_slots_survive_missing_proc_and_upgrade(setup):
+    batch.write(setup / "last.json", [61, {"mem_mib": 320}])
+    for t in (74, 85):
+        batch.record({"ts": t}, None)
+    assert json.loads(Path("minute-02.json").read_text()) == {"ts": 74}
+    assert json.loads(Path("minute-03.json").read_text()) == {"ts": 85}

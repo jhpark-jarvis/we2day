@@ -146,23 +146,25 @@ def delta(before, after):
 
 
 def record(report, before):
-    # One small volatile file per minute slot. No per-request or person identifiers.
+    # A delayed run and its successor can finish within the same minute.
+    last = RUNTIME / "last.json"
+    slot = report["ts"] // 60 % 60
+    previous = None
+    with suppress(Exception):
+        moment, previous = json.loads(last.read_text())
+        slot = (previous.get("slot", moment // 60) + 1) % 60
+    after = {}
     with suppress(Exception):
         after = sample()
         report["mem_mib"] = after["mem_mib"]
         if before:
             report["batch"] = delta(before, after)
-        last = RUNTIME / "last.json"
-        if last.exists():
-            with suppress(Exception):
-                moment, previous = json.loads(last.read_text())
-                interval = report["ts"] - moment
-                if 30 <= interval <= 120:
-                    report["interval_s"] = interval
-                    report["interval"] = delta(previous, after)
-        write(last, [report["ts"], after])
+        if previous and "cpu" in previous and 0 < report["ts"] - moment <= 120:
+            report["interval_s"] = report["ts"] - moment
+            report["interval"] = delta(previous, after)
     with suppress(OSError):
-        write(RUNTIME / f"minute-{report['ts'] // 60 % 60:02}.json", report)
+        write(RUNTIME / f"minute-{slot:02}.json", report)
+        write(last, [report["ts"], {**after, "slot": slot}])
 
 
 def main(prepare=False):
