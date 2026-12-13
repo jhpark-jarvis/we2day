@@ -98,6 +98,24 @@ def upstream(monkeypatch):
             state["stage"] = "ready"
             return httpx.Response(200, json=[{**row, "uploaded_at": "2026-10-19T01:00:00Z"}])
         if request.url.path == "/rest/v1/photos":
+            if request.headers.get("Prefer") == "count=exact":
+                query = request.url.params
+                assert query["trashed_at"] == query["purging_at"] == "is.null"
+                assert query["uploaded_at"] == "not.is.null"
+                assert query["date"] == "eq.2026-10-24"
+                left = query["order"] == "id.desc"
+                assert query["id"] == ("lte." if left else "gt.") + photo_id
+                total = 501 if left else 499
+                rows = [
+                    {**row, "id": str(uuid4()), "uploaded_at": "2026-10-24T12:00:00Z"}
+                    for _ in range(int(query["limit"]))
+                ]
+                if left and not state["deny"]:
+                    rows[0]["id"] = photo_id
+                headers = {"Content-Range": f"0-{len(rows) - 1}/{total}"}
+                return httpx.Response(
+                    206, json=rows, headers={} if state.get("missing_range") else headers
+                )
             return httpx.Response(200, json=[] if state["deny"] else [row])
         if request.url.path.endswith(".preview.webp") and state.get("preview_failed"):
             return httpx.Response(503, json={"error": "synthetic preview unavailable"})
@@ -130,6 +148,26 @@ def upstream(monkeypatch):
             "image": base64.b64encode(image_bytes()).decode(),
         }
         yield client, calls, state, body, photo_id
+
+
+def test_target_window_is_bounded_and_scoped_to_the_current_user(upstream):
+    client, calls, state, _, photo_id = upstream
+    url = f"/photos/window?date=2026-10-24&target={photo_id}"
+    response = client.get(url)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    page = response.json()
+    assert len(calls) == 2 and len(page["items"]) == 50
+    assert page["offset"] == 476 and page["total"] == 1000
+    assert page["items"][24]["id"] == photo_id
+    assert page["previous"] and page["next_after"] == page["items"][-1]["id"]
+    assert "couple_id" not in response.text and "sha256" not in response.text
+    state["deny"] = True
+    assert client.get(url).status_code == 404 and len(calls) == 3
+    state["missing_range"] = True
+    assert client.get(url).status_code == 503
+    assert client.get(url.replace(photo_id, "bad")).status_code == 422
+    client.headers.pop("Authorization")
+    assert client.get(url).status_code == 401
 
 
 def test_create_list_download_and_completed_retry(upstream):

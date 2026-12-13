@@ -133,6 +133,8 @@ export function PhotoCard({
   onSelect,
   authorName,
   albumPhotos,
+  albumOffset = 0,
+  albumTotal,
   onViewerReturn,
   albumNames,
 }: {
@@ -145,6 +147,8 @@ export function PhotoCard({
   onSelect?: () => void;
   authorName?: string;
   albumPhotos?: SharedPhoto[];
+  albumOffset?: number;
+  albumTotal?: number;
   onViewerReturn?: (id: string) => void;
   albumNames?: Record<string, string>;
 }) {
@@ -366,7 +370,7 @@ export function PhotoCard({
                   <div aria-live="polite">
                     <strong>{activePhoto.caption || "함께한 하루의 한 장면"}</strong>
                     <small>
-                      {viewIndex + 1} / {albumPhotos.length}
+                      {albumOffset + viewIndex + 1} / {albumTotal ?? albumPhotos.length}
                     </small>
                   </div>
                   <button

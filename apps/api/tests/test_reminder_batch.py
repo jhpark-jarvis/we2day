@@ -1,0 +1,125 @@
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from subprocess import TimeoutExpired
+from unittest.mock import Mock
+
+import pytest
+
+spec = importlib.util.spec_from_file_location(
+    "reminder_batch", Path(__file__).parents[1] / "deployment/operations/reminder_batch.py"
+)
+batch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(batch)
+
+ID = "a" * 64
+CREATED = (ID, "created", 0, "never")
+EXITED = (ID, "exited", 0, "now")
+
+
+@pytest.fixture
+def setup(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in batch.FILES:
+        Path(name).write_text("private_value")
+    monkeypatch.setattr(batch, "STATE", tmp_path)
+    monkeypatch.setattr(batch, "RUNTIME", tmp_path)
+    monkeypatch.setattr(batch, "inspect_worker", Mock())
+    monkeypatch.setattr(batch, "docker", Mock())
+    monkeypatch.setitem(sys.modules, "fcntl", Mock(LOCK_EX=2, LOCK_NB=4))
+    monkeypatch.setattr(batch, "sample", Mock(side_effect=OSError("private_value")))
+    return tmp_path
+
+
+def test_prepare_reuse_and_rotation(setup, capsys):
+    batch.inspect_worker.side_effect = [None, CREATED, CREATED, EXITED, EXITED, CREATED]
+    assert batch.main(prepare=True) == 0
+    assert batch.docker.call_count == 1
+    assert "create" in batch.docker.call_args.args
+    assert batch.main() == 0
+    assert batch.docker.call_args.args == ("start", "--attach", ID)
+    assert batch.docker.call_count == 2
+    Path("worker.env").write_text("different_key")
+    assert batch.main(prepare=True) == 0
+    assert "create" in batch.docker.call_args.args
+    assert batch.docker.call_count == 3
+    assert "private_value" not in capsys.readouterr().out
+    assert "private_value" not in Path("worker.json").read_text()
+
+
+def test_lock_busy_or_engine_unknown_never_starts(setup):
+    sys.modules["fcntl"].flock.side_effect = BlockingIOError()
+    assert batch.main() == 1
+    batch.inspect_worker.assert_not_called()
+    sys.modules["fcntl"].flock.side_effect = None
+    batch.inspect_worker.side_effect = TimeoutExpired("private_value", 3)
+    assert batch.main() == 1
+    batch.docker.assert_not_called()
+
+
+@pytest.mark.parametrize("end", [None, CREATED, (ID, "exited", 1, "now"), EXITED])
+def test_unverified_delivery_has_no_retry(setup, end, capsys):
+    batch.write(Path("worker.json"), [ID, batch.revision()])
+    batch.inspect_worker.side_effect = [CREATED, end]
+    if end == EXITED:
+        batch.docker.side_effect = TimeoutExpired("private_value", 100)
+    assert batch.main() == 1
+    assert batch.docker.call_count == 1
+    assert "private_value" not in capsys.readouterr().out
+
+
+def test_configuration_change_during_create(setup):
+    batch.inspect_worker.side_effect = [None, CREATED]
+    batch.docker.side_effect = lambda *a, **kw: Path("worker.env").write_text("rotated")
+    assert batch.main() == 1
+    assert batch.docker.call_count == 1
+    assert not Path("worker.json").exists()
+
+
+def test_check_only_known_stopped_service():
+    labels = {
+        "com.docker.compose.project": "we2day",
+        "com.docker.compose.service": "reminder-worker",
+        "com.docker.compose.oneoff": "False",
+    }
+    host = {"Privileged": False, "ReadonlyRootfs": True, "RestartPolicy": {"Name": "no"}}
+    state = {"Status": "exited", "Running": False, "ExitCode": 0, "StartedAt": "now"}
+    config = {"Cmd": ["python", "-m", "we2day_api.reminder_worker"], "Labels": labels}
+    data = {
+        "Id": ID,
+        "Name": "/" + batch.NAME,
+        "Config": config,
+        "HostConfig": host,
+        "State": state,
+    }
+    assert batch.checked(data) == EXITED
+    for obj, key, value in (
+        (data, "Id", "other"),
+        (labels, "com.docker.compose.oneoff", "True"),
+        (config, "Cmd", ["other"]),
+        (host, "Privileged", True),
+        (state, "Status", "running"),
+        (state, "Status", "dead"),
+    ):
+        old, obj[key] = obj[key], value
+        with pytest.raises(RuntimeError):
+            batch.checked(data)
+        obj[key] = old
+
+
+def test_metrics_bounded_and_best_effort(setup, monkeypatch):
+    sample = {"cpu": [0] * 8, "pgmajfault": 0, "pswpin": 0, "pswpout": 0, "mem_mib": 200}
+    latest = {**sample, "cpu": [10, 0, 0, 65, 5, 0, 0, 20], "pswpin": 3}
+    monkeypatch.setattr(batch, "sample", lambda: latest)
+    for minute in range(61):
+        batch.record({"ts": minute * 60}, sample)
+    assert len(list(setup.glob("minute-*.json"))) == 60
+    last = json.loads(Path("minute-00.json").read_text())
+    assert last["ts"] == 3600
+    assert last["batch"]["iowait_pct"] == 5
+    assert last["batch"]["steal_pct"] == 20
+    assert last["batch"]["pswpin"] == 3
+    assert not batch.delta(latest, sample)
+    monkeypatch.setattr(batch, "RUNTIME", setup / "missing")
+    batch.record({"ts": 3700}, sample)

@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
   if (month !== null) {
     if (
       !/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(month) ||
-      ["date", "trash", "after"].some((key) => request.nextUrl.searchParams.has(key))
+      ["date", "trash", "after", "target"].some((key) => request.nextUrl.searchParams.has(key))
     )
       return NextResponse.json({ error: "앨범 월을 확인해 주세요." }, { status: 422, headers });
     const result = await callApi<{ month: string; days: { date: string; count: number }[] }>(
@@ -24,14 +24,18 @@ export async function GET(request: NextRequest) {
   }
   const date = request.nextUrl.searchParams.get("date") || "";
   const after = request.nextUrl.searchParams.get("after");
+  const target = request.nextUrl.searchParams.get("target");
   const trash = request.nextUrl.searchParams.get("trash") === "true";
   if (
     ((!trash || date) && !/^(20\d{2}|2100)-\d{2}-\d{2}$/.test(date)) ||
+    (target !== null && (trash || after !== null || !uuid.test(target))) ||
     (after && !uuid.test(after))
   )
     return NextResponse.json({ error: "날짜를 확인해 주세요." }, { status: 422, headers });
   const result = await callApi<PhotoPage>(
-    `/photos?${trash ? `trash=true${date ? `&date=${date}` : ""}` : `date=${date}`}${after ? `&after=${after}` : ""}`,
+    target
+      ? `/photos/window?date=${date}&target=${target}`
+      : `/photos?${trash ? `trash=true${date ? `&date=${date}` : ""}` : `date=${date}`}${after ? `&after=${after}` : ""}`,
   );
   return NextResponse.json(result.error ? { error: result.error } : result.data, {
     status: result.status,

@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import {
-  Children,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -157,6 +156,12 @@ export function PhotoWorkspace({
   );
   const active = useRef<AbortController | null>(null);
   const loadedCursors = useRef(new Set<string>());
+  const [windowInfo, setWindowInfo] = useState<{
+    offset: number;
+    total?: number;
+    previous?: string | null;
+  }>({ offset: 0 });
+  const requestedDay = useRef<{ day: string; id: string } | null>(null);
   const [targetPhoto, setTargetPhoto] = useState("");
   useEffect(() => {
     if (trash || !browseHref || !canSave) return;
@@ -165,9 +170,16 @@ export function PhotoWorkspace({
   }, [trash, browseHref, canSave, today]);
   const selectDate = (day: string, target = "") => {
     setTargetPhoto(target);
-    if (day === date) return;
+    if (day === date) {
+      if (target) setError("");
+      return;
+    }
+    requestedDay.current = target ? { day, id: target } : null;
     active.current?.abort();
     setLoading(true);
+    setItems([]);
+    setAfter(null);
+    setWindowInfo({ offset: 0 });
     setNotice("");
     setSelecting(false);
     setDate(day);
@@ -214,7 +226,7 @@ export function PhotoWorkspace({
       ? [...previousAvailability.days].sort((a, b) => b.date.localeCompare(a.date))[0]
       : undefined);
   const load = useCallback(
-    async (day: string, cursor: string | null = null) => {
+    async (day: string, cursor: string | null = null, target = "") => {
       active.current?.abort();
       const controller = new AbortController();
       active.current = controller;
@@ -225,43 +237,50 @@ export function PhotoWorkspace({
         setExporting(false);
       }
       try {
-        const response = await fetch(
-          `/api/photos?${trash ? `trash=true${day ? `&date=${day}` : ""}` : `date=${day}`}${cursor ? `&after=${cursor}` : ""}`,
-          {
-            cache: "no-store",
-            signal: controller.signal,
-          },
-        );
+        const query = new URLSearchParams();
+        if (trash) query.set("trash", "true");
+        if (day) query.set("date", day);
+        if (cursor) query.set("after", cursor);
+        if (target && !trash) query.set("target", target);
+        const response = await fetch(`/api/photos?${query}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         const body: PhotoPage & { error?: string } = await response.json();
         if (controller.signal.aborted) return;
-        if (!response.ok) {
-          setError(body.error || "사진을 불러오지 못했어요.");
+        if (!response.ok || (target && !body.items.some((photo) => photo.id === target))) {
+          setError(body.error || "사진을 찾지 못했어요. 목록을 새로고침해 주세요.");
+          if (target) setTargetPhoto("");
           return;
         }
-        setError("");
         setExportError("");
         if (!cursor) {
+          setWindowInfo({ offset: body.offset ?? 0, total: body.total, previous: body.previous });
           setSelected([]);
           setRecordId((current) =>
             body.items.some((photo) => photo.id === current) ? current : "",
           );
-        }
+        } else loadedCursors.current.add(cursor);
         setLoadedAlbum(trash ? `trash:${day}` : day);
         setItems((previous) => {
           if (!cursor) return body.items;
+          const result = [...previous];
           const seen = new Set(previous.map((photo) => photo.id));
-          return [...previous, ...body.items.filter((photo) => !seen.has(photo.id))];
+          for (const photo of body.items) {
+            if (seen.has(photo.id)) continue;
+            seen.add(photo.id);
+            result.push(photo);
+          }
+          return result;
         });
-        if (cursor) loadedCursors.current.add(cursor);
-        // A search can automatically advance through pages. Never repeat a cursor.
-        if (body.next_after && loadedCursors.current.has(body.next_after)) {
-          setAfter(null);
-          setError("사진 목록이 변경됐어요. 새로고침해 주세요.");
-        } else {
-          setAfter(body.next_after);
-        }
+        const repeated = body.next_after && loadedCursors.current.has(body.next_after);
+        setError(repeated ? "사진 목록이 변경됐어요. 새로고침해 주세요." : "");
+        setAfter(repeated ? null : body.next_after);
       } catch {
-        if (!controller.signal.aborted) setError("사진을 불러오지 못했어요. 다시 시도해 주세요.");
+        if (!controller.signal.aborted) {
+          setError("사진을 불러오지 못했어요. 다시 시도해 주세요.");
+          if (target) setTargetPhoto("");
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -278,20 +297,18 @@ export function PhotoWorkspace({
       items.some((p) => p.id === targetPhoto)
     )
       return;
-    if (after) {
-      void load(date, after);
-    } else {
-      setTargetPhoto("");
-      setNotice("선택한 사진을 찾지 못했어요. 사진이 이동되었는지 확인해 주세요.");
-    }
-  }, [targetPhoto, loading, error, loadedAlbum, album, trash, items, after, date, load]);
+    void load(date, null, targetPhoto);
+  }, [targetPhoto, loading, error, loadedAlbum, album, trash, items, date, load]);
   // The request is owned by the selected date; abort old responses on date changes/unmount.
   useEffect(() => {
     if (usingInitialAlbum.current && date === today && refresh === 0 && canSave && !trash)
       return () => active.current?.abort();
     usingInitialAlbum.current = false;
-    if (canSave && (trash || isSupportedDate(date))) void load(date);
-    else {
+    if (canSave && (trash || isSupportedDate(date))) {
+      const pending = requestedDay.current;
+      requestedDay.current = null;
+      void load(date, null, pending?.day === date ? pending.id : "");
+    } else {
       setItems([]);
       setAfter(null);
       setLoading(false);
@@ -522,49 +539,64 @@ export function PhotoWorkspace({
                     <p className="album-photo-count">
                       {selecting
                         ? "최대 20장 · 압축본과 원본 찾기 정보"
-                        : `사진 ${items.length}${after ? "+" : ""}장`}
+                        : `사진 ${windowInfo.total ?? items.length}${after && !windowInfo.total ? "+" : ""}장`}
                     </p>
                   )}
+                  {windowInfo.previous && !trash && (
+                    <button
+                      type="button"
+                      className="auth-button"
+                      disabled={loading}
+                      onClick={() => {
+                        setError("");
+                        setTargetPhoto(windowInfo.previous || "");
+                      }}
+                    >
+                      이전 사진 더 보기
+                    </button>
+                  )}
                   <PhotoCollection
+                    offset={windowInfo.offset}
+                    total={windowInfo.total}
                     key={album}
                     carousel={!trash}
-                    items={items}
+                    items={recordId ? items.filter((photo) => photo.id === recordId) : items}
                     target={loadedAlbum === album ? targetPhoto : ""}
                     onLocated={setTargetPhoto}
                   >
-                    {items
-                      .filter((photo) => !recordId || photo.id === recordId)
-                      .map((photo) => (
-                        <PhotoCard
-                          authorName={names[photo.created_by]}
-                          key={`${photo.id}:${photo.lifecycle_version}`}
-                          photo={photo}
-                          userId={userId}
-                          trash={trash}
-                          onChanged={changed}
-                          albumPhotos={trash ? undefined : items}
-                          albumNames={names}
-                          onViewerReturn={setTargetPhoto}
-                          selected={selected.includes(photo.id)}
-                          selectingDisabled={exporting}
-                          onSelect={
-                            selecting
-                              ? () => {
-                                  if (!selected.includes(photo.id) && selected.length >= 20) {
-                                    setExportError("한 번에 최대20장까지 선택해 주세요.");
-                                    return;
-                                  }
-                                  setExportError("");
-                                  setSelected((current) =>
-                                    current.includes(photo.id)
-                                      ? current.filter((id) => id !== photo.id)
-                                      : [...current, photo.id],
-                                  );
+                    {(photo) => (
+                      <PhotoCard
+                        authorName={names[photo.created_by]}
+                        key={`${photo.id}:${photo.lifecycle_version}`}
+                        photo={photo}
+                        userId={userId}
+                        trash={trash}
+                        onChanged={changed}
+                        albumPhotos={trash ? undefined : items}
+                        albumOffset={windowInfo.offset}
+                        albumTotal={windowInfo.total}
+                        albumNames={names}
+                        onViewerReturn={setTargetPhoto}
+                        selected={selected.includes(photo.id)}
+                        selectingDisabled={exporting}
+                        onSelect={
+                          selecting
+                            ? () => {
+                                if (!selected.includes(photo.id) && selected.length >= 20) {
+                                  setExportError("한 번에 최대20장까지 선택해 주세요.");
+                                  return;
                                 }
-                              : undefined
-                          }
-                        />
-                      ))}
+                                setExportError("");
+                                setSelected((current) =>
+                                  current.includes(photo.id)
+                                    ? current.filter((id) => id !== photo.id)
+                                    : [...current, photo.id],
+                                );
+                              }
+                            : undefined
+                        }
+                      />
+                    )}
                   </PhotoCollection>
                   {after && (
                     <button
@@ -753,13 +785,17 @@ function RecordSearchDialog({
 }
 
 function PhotoCollection({
+  offset,
+  total,
   children,
   carousel,
   items,
   target,
   onLocated,
 }: {
-  children: ReactNode;
+  offset: number;
+  total?: number;
+  children: (photo: SharedPhoto) => ReactNode;
   carousel: boolean;
   items: SharedPhoto[];
   target: string;
@@ -821,7 +857,7 @@ function PhotoCollection({
     event.preventDefault();
     move(index + (event.key === "ArrowRight" ? 1 : -1));
   }
-  if (!carousel) return <div className="shared-photo-grid">{children}</div>;
+  if (!carousel) return <div className="shared-photo-grid">{items.map(children)}</div>;
   return (
     <>
       <section
@@ -843,9 +879,9 @@ function PhotoCollection({
             setIndex(Math.max(0, Math.min(lastIndex, Math.round(el.scrollLeft / step))));
         }}
       >
-        {Children.map(children, (child, position) => (
-          <div className="photo-slide" inert={position !== index}>
-            {Math.abs(position - index) <= 1 ? child : null}
+        {items.map((photo, position) => (
+          <div key={photo.id} className="photo-slide" inert={position !== index}>
+            {Math.abs(position - index) <= 1 ? children(photo) : null}
           </div>
         ))}
       </section>
@@ -853,7 +889,7 @@ function PhotoCollection({
         <div className="album-current">
           <strong>{selectedPhoto.caption || "함께한 하루의 한 장면"}</strong>
           <span aria-live="polite">
-            {index + 1} / {count}
+            {offset + index + 1} / {total ?? count}
           </span>
         </div>
       )}
@@ -877,7 +913,7 @@ function PhotoCollection({
                   <button
                     key={photo.id}
                     type="button"
-                    aria-label={`${i + 1}번째 사진`}
+                    aria-label={`${offset + i + 1}번째 사진`}
                     aria-current={i === index ? "true" : undefined}
                     onClick={() => move(i)}
                   >

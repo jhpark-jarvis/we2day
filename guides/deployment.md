@@ -192,7 +192,20 @@ docker compose --profile reminders run --rm --no-deps -T reminder-worker \
   python -m we2day_api.reminder_worker --check
 ```
 
-5. 검사 통과 후 `worker.env`의 `WE2DAY_REMINDER_WORKER_ENABLED=true`, `api.env`의 `WE2DAY_PUSH_AUTOMATIC_ENABLED=true`를 설정하고 API를 재생성합니다. [service](../apps/api/deployment/we2day-reminders.service)의 User·WorkingDirectory를 실제 배포 경로로 맞추고 [timer](../apps/api/deployment/we2day-reminders.timer)와 함께 systemd에 설치합니다. `sudo systemctl daemon-reload` 후 `sudo systemctl enable --now we2day-reminders.timer`로 예약합니다. `sudo systemctl disable --now we2day-reminders.timer`와 `sudo systemctl stop we2day-reminders.service`로 이 예약만 중지할 수 있습니다.
+5. 검사 통과 후 `worker.env`의 `WE2DAY_REMINDER_WORKER_ENABLED=true`, `api.env`의 `WE2DAY_PUSH_AUTOMATIC_ENABLED=true`를 설정하고 API를 재생성합니다. [service](../apps/api/deployment/we2day-reminders.service)의 User·WorkingDirectory를 실제 배포 경로로 맞추고 [timer](../apps/api/deployment/we2day-reminders.timer)와 함께 systemd에 설치합니다. [실행기](../apps/api/deployment/operations/reminder_batch.py)를 복사하고 아래 명령을 배포 디렉터리에서 실행합니다. 예시는 Python 3.12, 로컬 Docker Engine과 Compose v2, 서비스 계정 `ubuntu`를 사용합니다. 준비 명령은 발송 없이 전용 컨테이너만 준비합니다.
+
+   ```sh
+   sudo install -D -m 0755 reminder_batch.py /opt/we2day-reminders/reminder_batch.py
+   sudo install -d -m 0700 -o ubuntu -g ubuntu /var/lib/we2day-reminders
+   python3 -B /opt/we2day-reminders/reminder_batch.py --prepare
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now we2day-reminders.timer
+   ```
+
+   예약마다 정지된 전용 컨테이너를 다시 시작합니다. 설정 파일을 교체하면 다음 실행에서 컨테이너를 다시 만듭니다. 변경한 이미지는 고유한 새 태그나 digest로 지정하고 `.env`에 반영합니다. 실행 중인 컨테이너나 예상과 다른 서비스는 건드리지 않습니다. 실패하면 `systemctl status we2day-reminders.service`를 확인합니다. 결과가 불명확할 때 수동으로 재발송하지 마세요. `sudo systemctl disable --now we2day-reminders.timer`로 후속 예약을 중지할 수 있습니다.
+
+   `/run/we2day-reminders/minute-*.json`에 실행 시간, 재사용 여부, 사용 가능 메모리와 VM 전체 CPU·스왑 지표를 최대 60개 슬롯에 순환 기록합니다. `batch`는 실행 중, `interval`은 직전 종료 이후의 변화입니다. 재부팅하면 사라지며 누락된 구간은 0으로 간주하지 않습니다.
+
 6. 각 기기의 **설정 → 이 기기의 알림 → 일정·기념일 알림**을 직접 켭니다. 등록 갱신은 같은 기기 키의 기존 선택을 유지하며, 키가 바뀌거나 만료 후 새 등록이면 자동 알림은 다시 꺼짐부터 시작합니다. 자동 알림만 끄면 수동 테스트 구독은 유지합니다.
 
 배포 설정을 변경할 때는 같은 디렉터리에서 아래 사전 검사를 실행합니다. 네트워크 요청 없이 API/웹의 예약 자격 혼입, 전용 역할·프로젝트·CA 경로, 서버 Push 키/subject와 활성화 설정의 일치를 확인합니다. 검사 결과에 실제 설정 값이나 접속 URL은 출력하지 않습니다. 자동 알림이 켜졌는데 worker 파일을 함께 검토하지 않으면 실패합니다. CA 파일의 내용·실제 TLS 접속·DB 권한은 위 `reminder_worker --check`로 별도 확인해야 합니다.

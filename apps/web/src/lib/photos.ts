@@ -18,7 +18,13 @@ export type SharedPhoto = {
   lifecycle_version: number;
 };
 
-export type PhotoPage = { items: SharedPhoto[]; next_after: string | null };
+export type PhotoPage = {
+  items: SharedPhoto[];
+  next_after: string | null;
+  offset?: number;
+  total?: number;
+  previous?: string | null;
+};
 
 export function koreanTimestamp(value: string) {
   return new Intl.DateTimeFormat("ko-KR", {

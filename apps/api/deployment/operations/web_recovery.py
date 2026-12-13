@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,58 @@ INSPECT_FIELDS = (
 )
 
 
+def local_web_probe():
+    """Read only the fixed web container on the same local engine as the unit."""
+    connection = http.client.HTTPConnection("localhost", timeout=3)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(3)
+            sock.connect("/var/run/docker.sock")
+            connection.sock = sock
+            connection.request("GET", f"/containers/{WEB}/json", headers={"Connection": "close"})
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    return None
+                # Inspect includes runtime configuration. Never log, persist or return it.
+                raw = response.read(512 * 1024 + 1)
+                if len(raw) > 512 * 1024:
+                    return None
+                data = json.loads(raw)
+    finally:
+        connection.close()
+    labels = data["Config"]["Labels"]
+    state = data["State"]
+    if (
+        data["Name"] != f"/{WEB}"
+        or labels["com.docker.compose.project"] != "we2day"
+        or labels["com.docker.compose.service"] != "web"
+        or data["HostConfig"]["PortBindings"]
+        != {"3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(WEB_PORT)}]}
+        or not re.fullmatch(r"[0-9a-f]{64}", data["Id"])
+        or state["Status"] != "running"
+        or not recently_healthy(state["Health"])
+    ):
+        return None
+    return data["Id"], state
+
+
 def inspect_container(name, service):
+    # Only skip the CLI for a recent success. All restart decisions still require
+    # full independent CLI validation of both containers and direct HTTP probes.
+    if (name, service) == (WEB, "web") and hasattr(socket, "AF_UNIX"):
+        try:
+            probe = local_web_probe()
+            if probe:
+                return probe
+        except (
+            OSError,
+            http.client.HTTPException,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+        ):
+            pass
     output = subprocess.check_output(
         ["/usr/bin/docker", "container", "inspect", "--format", INSPECT_FIELDS, name],
         timeout=5,

@@ -184,11 +184,14 @@ createServer(async (request, response) => {
           method: request.method,
           headers: {
             ...(token ? { Authorization: request.headers.authorization } : {}),
+            ...(request.headers.prefer === "count=exact" ? { Prefer: "count=exact" } : {}),
             "Content-Type": "application/json",
           },
           body: request.method === "GET" ? undefined : body,
         },
       );
+      const range = upstream.headers.get("content-range");
+      if (range) response.setHeader("Content-Range", range);
       if (
         loseNextWriteResponse &&
         upstream.ok &&

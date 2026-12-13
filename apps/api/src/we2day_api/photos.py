@@ -127,6 +127,12 @@ class PhotoPage(BaseModel):
     next_after: UUID | None
 
 
+class PhotoWindow(PhotoPage):
+    offset: int
+    total: int
+    previous: UUID | None
+
+
 class AlbumDate(BaseModel):
     date: Date
     count: int = Field(ge=1)
@@ -420,6 +426,39 @@ def list_photos(
         params["id"] = f"gt.{after}"
     rows = store.call("GET", "photos", params=params)
     return {"items": rows[:50], "next_after": rows[49]["id"] if len(rows) > 50 else None}
+
+
+@router.get("/photos/window", response_model=PhotoWindow)
+def photo_window(
+    store: Store,
+    date: Annotated[Date, Query(ge=Date(2000, 1, 1), le=Date(2100, 12, 31))],
+    target: UUID,
+):
+    """Locate a live photo in the same UUID order as list_photos."""
+    filters = {
+        "select": PUBLIC_FIELDS,
+        "date": f"eq.{date}",
+        "uploaded_at": "not.is.null",
+        "trashed_at": "is.null",
+        "purging_at": "is.null",
+    }
+    left, position = store.counted_page(
+        "photos", {**filters, "id": f"lte.{target}", "order": "id.desc", "limit": "26"}
+    )
+    if not left or left[0]["id"] != str(target):
+        # Missing, moved, deleted and inaccessible targets have the same response.
+        raise HTTPException(404, "photo_not_found")
+    right, remaining = store.counted_page(
+        "photos", {**filters, "id": f"gt.{target}", "order": "id.asc", "limit": "25"}
+    )
+    head = left[:25]
+    return {
+        "items": [*reversed(head), *right],
+        "previous": left[25]["id"] if len(left) > 25 else None,
+        "offset": position - len(head),
+        "total": position + remaining,
+        "next_after": right[-1]["id"] if right and remaining > len(right) else None,
+    }
 
 
 @router.get("/photos/{photo_id}/image")

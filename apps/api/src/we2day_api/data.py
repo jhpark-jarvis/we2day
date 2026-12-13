@@ -133,6 +133,19 @@ class DataAPI:
     def rpc(self, name: str, body: dict | None = None) -> Any:
         return self.call("POST", f"rpc/{name}", json=body or {})
 
+    @timed("data")
+    def counted_page(self, path: str, params: dict[str, str]) -> tuple[list, int]:
+        """Count the same RLS-filtered rows as the page, without fetching every record."""
+        try:
+            response = self.transport.get(path, params=params, headers={"Prefer": "count=exact"})
+        except httpx.HTTPError as error:
+            raise HTTPException(503, "Data service unavailable") from error
+        rows = data_response(response)
+        _, separator, total = response.headers.get("Content-Range", "").rpartition("/")
+        if not separator or not total.isdecimal() or int(total) < len(rows):
+            raise HTTPException(503, "Data service unavailable")
+        return rows, int(total)
+
 
 def require_data(
     request: Request,

@@ -67,7 +67,10 @@ def test_persistent_web_failure_restarts_only_web_and_waits_until_recovered(watc
 def test_recent_docker_success_avoids_duplicate_http(watchdog, age_seconds, exit_code, http_checks):
     path, web, _, _, probe, restart = watchdog
     ended = datetime.now(UTC) - timedelta(seconds=age_seconds)
-    web["Health"] = {"Status": "healthy", "Log": [{"ExitCode": exit_code, "End": ended.isoformat()}]}
+    web["Health"] = {
+        "Status": "healthy",
+        "Log": [{"ExitCode": exit_code, "End": ended.isoformat()}],
+    }
     probe.return_value = 200
     assert recovery.run(path) == 0
     assert probe.call_count == http_checks
@@ -107,3 +110,80 @@ def test_restart_timeout_and_bad_state_fail_closed(watchdog):
     with pytest.raises(ValueError, match="invalid_state"):
         recovery.run(path)
     restart.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "",
+        "wrong_name",
+        "role",
+        "port",
+        "expired",
+        "failed",
+        "oversize",
+        "missing",
+        "unreachable",
+        "api",
+    ],
+)
+def test_docker_socket_only_shortcuts_a_recent_verified_web_probe(monkeypatch, problem, capsys):
+    import json
+    from unittest.mock import MagicMock
+
+    end = datetime.now(UTC) - timedelta(seconds=120 if problem == "expired" else 1)
+    state = {
+        "Status": "running",
+        "Health": {
+            "Status": "healthy",
+            "Log": [{"ExitCode": int(problem == "failed"), "End": end.isoformat()}],
+        },
+    }
+    bindings = {"3000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "3200"}]}
+    labels = {"com.docker.compose.project": "we2day", "com.docker.compose.service": "web"}
+    data = {
+        "Name": "/" + recovery.WEB,
+        "Id": "a" * 64,
+        "State": state,
+        "Config": {"Labels": labels.copy(), "Env": ["PRIVATE_MARKER"]},
+        "HostConfig": {"PortBindings": bindings},
+    }
+    if problem == "wrong_name":
+        data["Name"] = "/other"
+    if problem == "role":
+        data["Config"]["Labels"]["com.docker.compose.service"] = "api"
+    if problem == "port":
+        data["HostConfig"]["PortBindings"] = {}
+    if problem == "missing":
+        del data["State"]
+    sock = MagicMock()
+    monkeypatch.setattr(recovery.socket, "AF_UNIX", 1, raising=False)
+    monkeypatch.setattr(recovery.socket, "socket", sock)
+    if problem == "unreachable":
+        sock.side_effect = TimeoutError()
+    client = MagicMock()
+    response = client.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = (
+        b"x" * (512 * 1024 + 1) if problem == "oversize" else json.dumps(data).encode()
+    )
+    monkeypatch.setattr(recovery.http.client, "HTTPConnection", Mock(return_value=client))
+    role = "api" if problem == "api" else "web"
+    name = recovery.API if role == "api" else recovery.WEB
+    cli = Mock(return_value=json.dumps(["b" * 64, "/" + name, state, "we2day", role, bindings]))
+    monkeypatch.setattr(recovery.subprocess, "check_output", cli)
+    identity, result = recovery.inspect_container(name, role)
+    assert identity == ("b" if problem else "a") * 64
+    assert bool(cli.call_count) == bool(problem)
+    assert result == state
+    if problem == "api":
+        sock.assert_not_called()
+    if not problem:
+        sock.return_value.__enter__.return_value.connect.assert_called_once_with(
+            "/var/run/docker.sock"
+        )
+        client.request.assert_called_once_with(
+            "GET", "/containers/we2day-web-1/json", headers={"Connection": "close"}
+        )
+        response.read.assert_called_once_with(512 * 1024 + 1)
+    assert "PRIVATE_MARKER" not in str(capsys.readouterr())

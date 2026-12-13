@@ -72,6 +72,22 @@ test("photo reference search shares active photos and preserves conditions after
     }
     await page.getByRole("button", { name: "6장 함께 저장", exact: true }).click();
     await expect(page.getByText("6장 저장 완료")).toBeVisible({ timeout: 30_000 });
+    const day = "/api/photos?date=2026-10-24";
+    const first = await (await page.request.get(day)).json();
+    const target = first.items[3].id;
+    const link = `${day}&target=${target}`;
+    const result = await partner.request.get(link);
+    expect(result.status()).toBe(200);
+    const located = await result.json();
+    expect(located.offset).toBe(0);
+    expect(located.total).toBe(6);
+    expect(located.items.map((p: { id: string }) => p.id)).toEqual(
+      first.items.map((p: { id: string }) => p.id),
+    );
+    expect((await page.request.get(link.replace("10-24", "10-23"))).status()).toBe(404);
+    for (const bad of [`${link}&trash=true`, `${link}&after=${target}`, `${day}&target=bad`]) {
+      expect((await page.request.get(bad)).status()).toBe(422);
+    }
     await checkLaterPage(page);
     await checkLaterPage(page, true);
     for (const view of [page, partner]) {
@@ -212,19 +228,19 @@ async function open(page: Page, url: string) {
   await page.waitForLoadState("networkidle");
 }
 
-// Use the real search result and its image, but place it on the second page.
-// The page boundary deliberately overlaps to exercise concurrent list changes.
+// Use the real search result and its image, behind ten pages of other photos.
+// No intermediate pages should cross the browser boundary.
 async function checkLaterPage(page: Page, repeatCursor = false) {
   const url = "/api/photos?date=2026-10-24";
   const album = await (await page.request.get(url)).json();
   const target = album.items.find((p: { caption: string }) => p.caption === "합성 산책 100%");
   expect(target).toBeTruthy();
-  const first = Array.from({ length: 50 }, (_, i) => ({
+  const photos = Array.from({ length: 500 }, (_, i) => ({
     ...target,
     id: `33333333-3333-4333-8333-${String(i).padStart(12, "0")}`,
     caption: `앞 페이지 ${i}`,
   }));
-  const cursor = first[49].id;
+  const previous = photos[475].id;
   const route = `**${url}*`;
   const calls: (string | null)[] = [];
   await open(page, "/memories?date=2026-10-23");
@@ -233,15 +249,32 @@ async function checkLaterPage(page: Page, repeatCursor = false) {
   expect(thumb.ok()).toBeTruthy();
   await page.route(images, (request) => request.fulfill({ response: thumb }));
   await page.route(route, async (request) => {
-    const after = new URL(request.request().url()).searchParams.get("after");
-    calls.push(after);
-    await request.fulfill({
-      json: after
-        ? repeatCursor
-          ? { items: [first[49]], next_after: cursor }
-          : { items: [first[49], target], next_after: null }
-        : { items: first, next_after: cursor },
-    });
+    const query = new URL(request.request().url()).searchParams;
+    const id = query.get("target");
+    calls.push(id ?? query.get("after"));
+    if (id === previous) {
+      await request.fulfill({
+        json: {
+          items: photos.slice(451),
+          offset: 451,
+          total: 501,
+          previous: photos[450].id,
+          next_after: photos[499].id,
+        },
+      });
+    } else if (id === target.id) {
+      await request.fulfill({
+        json: {
+          items: [...photos.slice(476), target],
+          offset: 476,
+          total: 501,
+          previous,
+          next_after: repeatCursor ? target.id : null,
+        },
+      });
+    } else {
+      await request.fulfill({ json: { items: [target], next_after: target.id } });
+    }
   });
   try {
     await page.getByRole("button", { name: "기록 검색", exact: true }).click();
@@ -254,11 +287,12 @@ async function checkLaterPage(page: Page, repeatCursor = false) {
     await search.getByRole("button", { name: "사진 검색", exact: true }).click();
     await search.locator(`[data-photo="${target.id}"]`).click();
     if (repeatCursor) {
+      await page.getByRole("button", { name: "사진 더 보기", exact: true }).click();
       await expect(page.getByText("사진 목록이 변경됐어요. 새로고침해 주세요.")).toBeVisible();
-      expect(calls).toEqual([null, cursor]);
+      expect(calls).toEqual([target.id, target.id]);
       return;
     }
-    await expect(page.locator(".album-current")).toContainText("51 / 51");
+    await expect(page.locator(".album-current")).toContainText("501 / 501", { timeout: 15000 });
     const openPhoto = page
       .getByRole("button", { name: "사진 크게 보기", exact: true })
       .and(page.getByTitle(target.caption, { exact: true }));
@@ -267,7 +301,10 @@ async function checkLaterPage(page: Page, repeatCursor = false) {
     await page.getByRole("button", { name: "사진 크게 보기 닫기" }).click();
     await expect(page.locator(".album-current")).toContainText(target.caption);
     await expect(openPhoto).toBeFocused();
-    expect(calls).toEqual([null, cursor]);
+    expect(calls).toEqual([target.id]);
+    await page.getByRole("button", { name: "이전 사진 더 보기", exact: true }).click();
+    await expect(page.locator(".album-current")).toContainText("476 / 501");
+    expect(calls).toEqual([target.id, previous]);
     await page.goBack();
     await expect(search).toBeVisible();
     await expect(query).toHaveValue("100%");
