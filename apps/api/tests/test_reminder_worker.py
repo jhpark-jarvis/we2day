@@ -26,7 +26,7 @@ def test_creation_payload_is_allowlisted_and_never_contains_business_text(monkey
         response.status_code = 201
         return response
 
-    monkeypatch.setattr(worker, "webpush", send)
+    monkeypatch.setattr("pywebpush.webpush", send)
     assert worker.deliver(subscription | {"notification": event}, config) == "accepted"
     assert json.loads(sent[0]["data"]) == event
     assert set(sent[0]["subscription_info"]) == {"endpoint", "keys"}
@@ -67,7 +67,7 @@ def test_worker_payload_fixed_and_definite_vs_ambiguous_outcomes(monkeypatch):
             captured.append(kwargs)
             return response(_status)
 
-        monkeypatch.setattr(worker, "webpush", send)
+        monkeypatch.setattr("pywebpush.webpush", send)
         assert worker.deliver(subscription, config) == expected
     assert all(
         c["data"] == '{"type": "we2day-anniversary-v1"}' and c["ttl"] == 60 for c in captured
@@ -82,7 +82,7 @@ def test_worker_payload_fixed_and_definite_vs_ambiguous_outcomes(monkeypatch):
         def fail(_error=error, **_):
             raise _error
 
-        monkeypatch.setattr(worker, "webpush", fail)
+        monkeypatch.setattr("pywebpush.webpush", fail)
         assert worker.deliver(subscription, config) == "unknown"
     assert (
         worker.deliver(subscription | {"endpoint": "https://127.0.0.1/private"}, config)
@@ -125,3 +125,26 @@ def test_worker_cli_errors_never_print_driver_credentials(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "secret" not in output and raw not in output and "FAIL:" in output
     assert "reminder_worker_connection" in output
+
+
+def test_empty_batch_skips_http_application_and_transport():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from we2day_api import reminder_worker as worker
+worker.WorkerSettings()
+worker.query = lambda conn, sql, args=(): True if sql == worker.ACL_CHECK else []
+assert worker.run_once(None, None) == {"claimed": 0}
+for name in ("fastapi", "we2day_api.calendar", "we2day_api.push", "pywebpush", "requests"):
+    assert name not in sys.modules, name
+""",
+        ],
+        check=True,
+        timeout=25,
+    )

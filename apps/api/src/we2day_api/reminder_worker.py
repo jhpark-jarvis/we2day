@@ -8,15 +8,17 @@ from datetime import date
 from uuid import UUID
 
 import psycopg
-import requests
 from cryptography.hazmat.primitives.asymmetric import ec
 from psycopg.conninfo import conninfo_to_dict
-from py_vapid import Vapid02
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pywebpush import WebPushException, webpush
 
-from we2day_api.push import RestrictedSession, decode_key, push_configuration, validate_endpoint
+from we2day_api.push_common import (
+    RestrictedSession,
+    decode_key,
+    push_configuration,
+    validate_endpoint,
+)
 
 
 class WorkerSettings(BaseSettings):
@@ -91,6 +93,11 @@ def query(connection, sql, args=()):
 
 
 def deliver(subscription: dict, config) -> str:
+    # Most batches have no deliveries. Load the transport only for an authorized job.
+    import requests
+    from py_vapid import Vapid02
+    from pywebpush import WebPushException, webpush
+
     key, _, subject = config
 
     def outcome(status):
