@@ -10,14 +10,25 @@ from pydantic import BaseModel, ConfigDict, Field
 from we2day_api.places import SearchInput
 
 Kind = Literal[
-    "any", "library", "cafe", "restaurant", "park", "museum", "cinema", "bowling", "escape", "craft"
+    "any",
+    "library",
+    "bookstore",
+    "cafe",
+    "restaurant",
+    "park",
+    "museum",
+    "cinema",
+    "bowling",
+    "escape",
+    "craft",
 ]
 WORDS = {
     "library": ("도서관", "자료실"),
+    "bookstore": ("서점", "책방"),
     "cafe": ("카페", "커피", "다방"),
     "restaurant": ("식당", "음식점", "샌드위치", "점심", "저녁", "맛집", "식사", "밥집"),
     "park": ("공원", "산책", "수목원", "생태공원"),
-    "museum": ("박물관", "미술관", "전시관", "전시회"),
+    "museum": ("박물관", "미술관", "전시관", "전시회", "과학관"),
     "cinema": ("영화", "극장"),
     "bowling": ("볼링",),
     "escape": ("방탈출",),
@@ -158,6 +169,18 @@ def area_matches(area, address):
     )
 
 
+def city_matches_search_area(area, address):
+    """A city is a minimum boundary for showing unconfirmed neighborhood results."""
+    city, separator, locality = area.strip().partition(" ")
+    words = plain(address).split()
+    return bool(
+        separator
+        and locality
+        and words
+        and re.fullmatch(re.escape(city) + r"(?:특별시|광역시|특별자치시|시)", words[0])
+    )
+
+
 def requested_scope(text, previous=None, chosen=()):
     scope = (previous or SearchScope()).model_copy(deep=True)
     # Explicit UI choice is a new user decision, never an automatic selection by the model.
@@ -254,6 +277,8 @@ class PlacePolicy:
         keyword="",
         queries=(),
         category_targets=(),
+        unconfirmed_goal=False,
+        allow_locality_candidates=False,
     ):
         self.scope = scope or SearchScope()
         self.user_text = user_text
@@ -263,6 +288,19 @@ class PlacePolicy:
         self.keyword = keyword
         self.queries = list(queries)
         self.category_targets = set(category_targets)
+        self.unconfirmed_goal = unconfirmed_goal
+        self.allow_locality_candidates = allow_locality_candidates
+
+    def unconfirmed(self, item, args):
+        if args.mode != "category":
+            return False
+        if self.unconfirmed_goal and self.relevant(item, args):
+            return True
+        return (
+            self.allow_locality_candidates
+            and city_matches_search_area(args.area, item.roadAddress or item.address)
+            and self.relevant(item, args, check_area=False)
+        )
 
     def forbidden(self, title, kind="any"):
         return norm(title) in self.rejected or kind in self.excluded
@@ -330,7 +368,7 @@ class PlacePolicy:
             args.query = f"{args.area} {args.query}"[:100]
         return args, None
 
-    def eligible(self, item, args):
+    def eligible(self, item, args, *, check_area=True):
         """Hard constraints cannot be relaxed by semantic classification."""
         title, category = plain(item.title), plain(item.category)
         actual = source_kind(category)
@@ -344,11 +382,17 @@ class PlacePolicy:
                 names.add(norm(args.name) + "공원")
             if norm(title) not in names:
                 return False
-        return not args.area or area_matches(args.area, item.address + " " + item.roadAddress)
+        return (
+            not check_area
+            or not args.area
+            or area_matches(args.area, item.address + " " + item.roadAddress)
+        )
 
-    def relevant(self, item, args):
-        if not self.eligible(item, args):
+    def relevant(self, item, args, *, check_area=True):
+        if not self.eligible(item, args, check_area=check_area):
             return False
+        if args.mode == "exact_name":
+            return True  # Exact identity and area already passed the hard checks.
         title, category = plain(item.title), plain(item.category)
         if args.kind == "restaurant" and source_kind(category) not in {"restaurant", "any"}:
             return False
@@ -382,8 +426,6 @@ class PlacePolicy:
             name_match = norm(title) in {norm(args.name), norm(args.name) + "공원"}
         if args.mode == "exact_name" and not name_match:
             return False
-        if args.area and not area_matches(args.area, item.address + " " + item.roadAddress):
-            return False
         if args.kind != "any":
             source = category or title
             aliases = {
@@ -398,7 +440,7 @@ class PlacePolicy:
                     "분식",
                 ),
                 "park": ("공원", "수목원", "산책로", "자연", "숲"),
-                "museum": ("박물관", "미술관", "전시"),
+                "museum": ("박물관", "미술관", "전시", "과학관"),
             }
             if not any(word in source for word in aliases.get(args.kind, WORDS[args.kind])):
                 return False

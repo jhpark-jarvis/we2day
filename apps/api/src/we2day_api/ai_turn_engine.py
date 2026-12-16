@@ -107,12 +107,15 @@ def bind_continuation(plan, before, body, proposal=None):
                     target=t["query"],
                     kind=t["kind"],
                     category_retrieval=t.get("category_retrieval", False),
+                    qualifier=t.get("qualifier", ""),
                 )
                 for t in stored
             ]
         if field == "target" and result.delta.activities:
             result.searches = activity_searches(result.delta.activities)
-        if not result.searches and pending.get("original_request"):
+        if not result.searches and result.operation == "plan" and result.delta.activities:
+            result.searches = activity_searches(result.delta.activities)
+        if not result.searches and result.operation == "search" and pending.get("original_request"):
             raise ValueError("Extract search tasks from pending original_request")
     if field == "region":
         for search in result.searches:
@@ -151,8 +154,7 @@ def validate_effects(plan, body, before, proposal, today):
         if plan.delta.region and norm(plan.delta.region) not in norm(latest):
             raise ValueError("Region must be explicit")
         if plan.delta.activities is not None and any(
-            not norm(label) or norm(label) not in norm(latest)
-            for label in plan.delta.activities
+            not norm(label) or norm(label) not in norm(latest) for label in plan.delta.activities
         ):
             raise ValueError("activities_must_quote_user_goals_not_edit_arguments")
     if plan.title is not None and norm(plan.title) not in norm(latest):
@@ -187,6 +189,7 @@ def validate_effects(plan, body, before, proposal, today):
     ):
         raise ValueError("Delete and move require separate unambiguous edits")
     refs = set()
+    destinations = set()
     for edit in plan.activity_edits:
         index = int(edit.ref.split("_")[1]) - 1
         if index >= len(proposal.activities) or edit.ref in refs:
@@ -210,21 +213,29 @@ def validate_effects(plan, body, before, proposal, today):
                 raise ValueError("Swap requires one distinct valid target pair")
         if any(getattr(edit, key) is not None for key in edit.clear if key in {"time", "cost"}):
             raise ValueError("Conflicting activity effects")
-        if edit.operation == "move" and (
-            edit.to_index is None or edit.to_index >= len(proposal.activities)
-        ):
-            raise ValueError("Invalid destination index")
+        if edit.operation == "move":
+            if (
+                edit.to_index is None
+                or edit.to_index >= len(proposal.activities)
+                or edit.to_index in destinations
+            ):
+                raise ValueError("Invalid or duplicate destination index")
+            destinations.add(edit.to_index)
     allowed = latest + " " + " ".join(before.get("activities", []))
     pending = before.get("turn_engine", {}).get("pending") or {}
     allowed += " " + " ".join(s.get("target", "") for s in pending.get("searches", []))
     allowed += " " + pending.get("original_request", "")
     saved = before.get("place_search") or {}
-    allowed += " " + " ".join(t.get("query", "") for t in saved.get("targets", []))
+    allowed += " " + " ".join(
+        f"{t.get('query', '')} {t.get('qualifier', '')}" for t in saved.get("targets", [])
+    )
     if proposal:
         allowed += " " + " ".join(a.title + " " + a.place for a in proposal.activities)
     if body.brief:
         allowed += " " + " ".join(body.brief.activities)
     for task in plan.searches:
+        if task.qualifier and norm(task.qualifier) not in norm(allowed):
+            raise ValueError("Search qualifier must quote the request")
         query_area = task.area or plan.delta.region or before.get("region", "")
         if query_area and norm(task.target) == norm(query_area) and task.mode != "exact_name":
             raise ValueError("Search target must be an activity or venue, not the query area")
@@ -279,7 +290,7 @@ def edit_proposal(proposal, plan, values):
         result.preparation = plan.preparation
     changes = {int(e.ref.split("_")[1]) - 1: e for e in plan.activity_edits}
     items = []
-    moves = []
+    moves = {}
     for index, activity in enumerate(result.activities):
         patch = changes.get(index)
         if patch and patch.operation == "delete":
@@ -297,11 +308,16 @@ def edit_proposal(proposal, plan, values):
                     content["map_url"] = ""
             activity = Activity.model_validate(content)
             if patch.operation == "move":
-                moves.append((activity, patch.to_index))
+                moves[patch.to_index] = activity
+                continue
         items.append(activity)
-    for activity, index in moves:
-        items = [item for item in items if item is not activity]
-        items.insert(index, activity)
+    # All references identify the original course, all destinations the final one.
+    # Reserve every moved slot before filling the rest in their original order.
+    if moves:
+        remaining = iter(items)
+        items = [
+            moves[i] if i in moves else next(remaining) for i in range(len(proposal.activities))
+        ]
     for patch in plan.activity_edits:
         if patch.operation == "swap":
             first, second = (int(ref.split("_")[-1]) - 1 for ref in (patch.ref, patch.swap_with))
@@ -393,10 +409,15 @@ def project(
 
 
 def compile_turn(plan, body, before, proposal, today):
+    if plan.operation == "clarify" and plan.ask == "target" and not plan.target_ref:
+        # Unknown target cannot authorize a destructive condition change.
+        plan = plan.model_copy(update={"delta": Delta(), "pending": "preserve"})
     if plan.selected and not body.selected_places:
         # Model availability error, not caller authorization. No row can be read.
         raise ValueError("Selected places unavailable; use public searches or ask for selection")
     latest = body.brief.message() if body.brief else body.messages[-1].content
+    if plan.operation in {"search", "edit"} and plan.delta.activities == [] and not body.brief:
+        plan.delta.activities = None
     if plan.operation in {"plan", "search"} and not body.brief:
         # Repeating an established value is not an effect. Do not demand a fresh
         # change quote for unchanged state echoed by the model. Explicit clears,
@@ -420,6 +441,8 @@ def compile_turn(plan, body, before, proposal, today):
     for spec in dates:
         if spec.source and norm(spec.source) not in norm(latest):
             raise ValueError("Date source must quote latest user")
+    for weather in plan.weather:
+        weather.date = weather.forecast_day(latest, today)
     plan = bind_continuation(plan, before, body, proposal)
     if plan.operation == "edit" and plan.searches:
         raise ValueError("Edit searches require a pending search task")
@@ -439,6 +462,17 @@ def compile_turn(plan, body, before, proposal, today):
         reference_indices(reference_source, len(proposal.activities)) if proposal else ([], False)
     )
     for task in plan.searches:
+        if private_anchor(task.qualifier) or relational_area(task.qualifier):
+            task.qualifier = ""
+        elif task.qualifier and norm(task.qualifier) not in norm(latest):
+            # Secondary criteria only affect the confidence label. Preserve
+            # their provenance instead of presenting a paraphrase as a quote.
+            carried = pending.get("original_request", "") if plan.act == "slot_answer" else ""
+            known_qualifiers = {
+                t.get("qualifier") for t in (before.get("place_search") or {}).get("targets", [])
+            }
+            if task.qualifier not in known_qualifiers and norm(task.qualifier) not in norm(carried):
+                task.qualifier = latest[:100]
         if not task.anchor_ref or not proposal:
             continue
         index = int(task.anchor_ref.split("_")[1]) - 1
@@ -463,10 +497,12 @@ def compile_turn(plan, body, before, proposal, today):
                     task.target = task.target[len(prefix) :].strip()
                     break
         detected = kinds(task.target)
-        if task.kind == "any" and len(detected) == 1:
+        if len(detected) == 1 and (task.kind == "any" or generic_name(task.target)):
             task.kind = detected[0]
         if task.mode == "exact_name" and generic_name(task.target):
             task.mode = "category"
+        if task.kind not in LABELS or task.mode == "exact_name":
+            task.category_retrieval = False
     values = validate_effects(plan, body, before, proposal, today)
     if plan.operation == "edit" and not (
         plan.title is not None
@@ -476,26 +512,31 @@ def compile_turn(plan, body, before, proposal, today):
         or plan.delta.clear
         or any(k in uncertain_fields(before) or before.get(k) != v for k, v in values.items())
     ):
-        raise ValueError("Edit has no changes; extract latest requested values or answer unchanged")
+        return plan.model_copy(
+            update={
+                "act": "information",
+                "operation": "answer",
+                "reply": "어떤 항목을 바꿀까요? 바꿀 조건이나 활동 이름을 알려주세요.",
+                "pending": "preserve",
+            }
+        )
     if plan.operation == "edit" and proposal:
         edit_proposal(proposal, plan, values)  # Pure dry run before any tool.
     return plan
 
 
 def verified_single_plan(session, tasks, working, body, proposal, plan_mode, changes=None):
-    """No generation is needed for one unambiguous verified place with no extras.
+    """Resolve a single unambiguous destination without asking for another plan.
 
     Never guess hours/costs or choose among multiple candidates. Complex routes,
-    explicit preferences/windows, previous courses and saved choices keep the
-    existing grounded completion path.
+    explicit preferences/windows, previous courses and saved-place roles keep
+    the existing grounded completion path.
     """
     window = (working.get("intake") or {}).get("data") or {}
     if (
         proposal
         or plan_mode != "replace"
-        or len(tasks) != 1
         or body.selected_places
-        or body.chosen_places
         or working.get("requirements")
         or any(window.get(k) for k in ("start_time", "end_time"))
         or any((changes or {}).get(k) for k in ("start_time", "end_time", "requirements"))
@@ -503,16 +544,34 @@ def verified_single_plan(session, tasks, working, body, proposal, plan_mode, cha
         and (body.brief.start_time or body.brief.end_time)
     ):
         return None
-    candidates = session.visible_candidates()
-    if len(candidates) != 1 or candidates[0].match != "direct":
-        return None
-    candidate = candidates[0]
+    if body.chosen_places:
+        # A user choice is separate from the list of unconfirmed search hits.
+        # A new, one-stop replacement must not synthesize the other old goals.
+        candidate = session.chosen_candidate
+        if (
+            tasks
+            or len(body.chosen_places) != 1
+            or not candidate
+            or candidate.source != "user"
+            or not candidate.destination
+            or body.brief
+            or (changes or {}).get("activities")
+            or not (working.get("place_search") or {}).get("targets")
+        ):
+            return None
+        label = candidate.title
+    else:
+        candidates = session.visible_candidates()
+        if len(tasks) != 1 or len(candidates) != 1 or candidates[0].match != "direct":
+            return None
+        candidate = candidates[0]
+        label = tasks[0].target
     return PlanContent(
-        title=tasks[0].target,
+        title=label,
         date=working["date"],
         budget=working.get("budget"),
         transport=working.get("transport", ""),
-        activities=[Activity(title=tasks[0].target, place=candidate.destination)],
+        activities=[Activity(title=label, place=candidate.destination)],
     )
 
 
@@ -595,7 +654,12 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         SearchSpec(
             area=area,
             targets=[
-                SearchTarget(query=s.target, kind=s.kind, category_retrieval=s.category_retrieval)
+                SearchTarget(
+                    query=s.target,
+                    kind=s.kind,
+                    category_retrieval=s.category_retrieval,
+                    qualifier=s.qualifier,
+                )
                 for s in tasks
             ],
         )
@@ -654,7 +718,15 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         replies.append(QUESTIONS["region"])
     if plan.operation == "cancel":
         replies.append("진행 중인 요청을 취소했어요. 기존 조건과 코스 초안은 유지했어요.")
-    if plan.operation == "clarify":
+    if (
+        plan.operation == "clarify"
+        and plan.ask == "target"
+        and not (tasks or plan.reads or plan.target_ref or values or proposal)
+    ):
+        # There is no grounded task to resume. A vague reference must not
+        # replace an existing question or arm a new search on the next reply.
+        replies.append("어떤 장소나 활동을 말씀하시는지 알려주세요.")
+    elif plan.operation == "clarify":
         pending = {
             "field": plan.ask,
             "resume": plan.resume,
@@ -671,6 +743,11 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
     elif tasks:
         approved_queries = []
         for task in tasks:
+            anchors = [
+                c
+                for c in session.selected_candidates()
+                if session.selected_usage.get(c.ref) in {"anchor", "reference"}
+            ]
             search_area = task.area or area
             unresolved_basis = unresolved_alias or private_anchor(search_area)
             if unresolved_basis or relational_area(search_area):
@@ -683,14 +760,17 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             if task.anchor_ref and not unresolved_basis and not explicit_area_now:
                 anchor = proposal.activities[int(task.anchor_ref.split("_")[1]) - 1]
                 search_area = anchor.place
-            elif not search_area:
-                anchors = [
-                    c
-                    for c in session.selected_candidates()
-                    if session.selected_usage.get(c.ref) in {"anchor", "reference"}
-                ]
+            elif not search_area or task.mode == "nearby":
                 if len(anchors) == 1:
                     search_area = address_area(anchors[0].address, allow_road=True)
+            if (
+                task.mode == "nearby"
+                and not explicit_area_now
+                and not task.anchor_ref
+                and not (len(anchors) == 1 and address_area(anchors[0].address, allow_road=True))
+            ):
+                # A generic planning area cannot stand in for the referenced landmark.
+                search_area = ""
             if not search_area or search_area.startswith("https://"):
                 pending = {
                     "field": "region",
@@ -702,7 +782,16 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             exact = task.target if task.mode == "exact_name" else ""
             # An optional broad category must not erase a literal menu/service goal.
             category = task.category_retrieval and broad_goal(task.target)
-            retrieval = LABELS[task.kind] if category else task.target
+            qualifier = task.qualifier or (
+                task.target
+                if task.category_retrieval and not category and not generic_name(task.target)
+                else ""
+            )
+            retrieval = (
+                LABELS[task.kind]
+                if category or (qualifier and not task.qualifier and task.kind in LABELS)
+                else task.target
+            )
             scope = SearchScope(
                 area=search_area,
                 kinds=[task.kind] if task.kind != "any" else [],
@@ -713,8 +802,10 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             session.policy = PlacePolicy(
                 scope,
                 body.messages[-1].content,
-                queries=[(task.kind, retrieval, task.target)],
+                queries=[(task.kind, retrieval, retrieval if qualifier else task.target)],
                 category_targets={(task.kind, task.target)} if category else (),
+                unconfirmed_goal=bool(qualifier) or task.mode == "nearby",
+                allow_locality_candidates=True,
                 excluded=working.get("dialogue", {}).get("excluded_kinds", []),
                 rejected=working.get("dialogue", {}).get("rejected_places", []),
             )
@@ -722,7 +813,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             await execute(
                 "search_places",
                 {
-                    "mode": task.mode,
+                    "mode": "category" if task.mode == "nearby" else task.mode,
                     "name": exact,
                     "query": retrieval,
                     "kind": task.kind,
@@ -765,9 +856,18 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         if not pending and plan.operation == "search":
             replies.append(candidate_reply(session))
     for query in plan.weather:
-        await execute("get_weather", query.model_dump())
+        result = (
+            await execute_batch(
+                session,
+                [{"function": {"name": "get_weather", "arguments": query.model_dump_json()}}],
+                io,
+            )
+        )[0]
+        if result.get("error"):
+            extra_checks.append(result["error"])
     if plan.weather:
-        replies.append(weather_reply(session.weather, []))
+        replies.append(weather_reply(session.weather, extra_checks))
+        extra_checks.clear()
     for query in plan.reads if plan.operation != "clarify" else []:
         if query.name == "read_shared_calendar":
             target = query.date.resolve(today) if query.date else None
@@ -822,6 +922,10 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 "searches": [t.model_dump() for t in tasks],
             }
             replies.append(QUESTIONS["date"])
+        elif not tasks and not body.chosen_places and not body.selected_places and not proposal:
+            field = "region" if not area else "target"
+            pending = {"field": field, "resume": "plan", "searches": []}
+            replies.append(f"{area}에서 어떤 활동을 하고 싶나요?" if area else QUESTIONS["region"])
         elif (
             not tasks
             and not body.chosen_places
@@ -838,6 +942,12 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             and any(not items for items in session.searches.values())
         ):
             replies.append(candidate_reply(session))
+        elif tasks and any(
+            all(item.get("match") == "related" for item in items)
+            for items in session.searches.values()
+        ):
+            replies.append(candidate_reply(session))
+            replies.append("확인이 필요한 장소를 선택하면 코스 초안에 넣을 수 있어요.")
         else:
             session.require_plan = True
             session.append_only = plan.plan_mode == "append"
@@ -881,7 +991,13 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             replacement = verified_single_plan(
                 session, tasks, working, body, proposal, plan.plan_mode, values
             )
-            if replacement is None:
+            offer_choices = replacement is None and stats.counts["model_calls"] >= 3 and tasks
+            if offer_choices:
+                # A routing repair can consume the last inference. Keep the
+                # verified candidates available for selection within this turn.
+                replies.append(candidate_reply(session))
+                replies.append("코스에 넣을 장소를 선택해 주세요.")
+            elif replacement is None:
                 answer = await api.complete(
                     settings, messages, session, client=client, budget=budget, stats=stats, io=io
                 )
@@ -889,15 +1005,21 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 extra_checks = answer.checks
             else:
                 stats.counts["direct_verified_plans"] = 1
-            replies.append(
-                "코스 초안을 정리했어요. 장소와 시간을 확인해 주세요."
-                if replacement
-                else "코스 초안을 완성하지 못했어요. 확인 사항을 살펴봐 주세요."
-            )
-    if replacement is not None and plan.operation == "plan" and "activities" not in values:
-        # A completed new course replaces the old activity goals too. Derive
-        # only from the already validated course, never the model's context.
-        values["activities"] = [activity.title for activity in replacement.activities]
+            if replacement:
+                replies.append("코스 초안을 정리했어요. 장소와 시간을 확인해 주세요.")
+            elif not offer_choices:
+                replies.append("코스 초안을 완성하지 못했어요. 확인 사항을 살펴봐 주세요.")
+    if replacement is not None and "activities" not in values:
+        # Follow edits only for a title list that mirrored the previous course.
+        # Separate user goals and time-only changes must keep their provenance.
+        titles = [activity.title for activity in replacement.activities]
+        if plan.operation == "plan" or (
+            plan.operation == "edit"
+            and proposal
+            and before.get("activities") == [a.title for a in proposal.activities]
+            and before["activities"] != titles
+        ):
+            values["activities"] = titles
     if plan.operation == "answer":
         if plan.answer == "date" and plan.query_date:
             resolved = plan.query_date.resolve(today)
@@ -929,11 +1051,36 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                     )
                 ),
             )
+            open_task = (before.get("turn_engine") or {}).get("pending") or {}
+            if original := open_task.get("original_request"):
+                replies.append(f"이어갈 요청\n{original}")
         elif plan.answer == "help":
             replies.insert(
                 0,
                 "장소 검색·코스 초안 작성/수정·공동 일정 조회·날씨 확인을 도와줘요. "
                 "저장과 확정은 직접 눌러주세요.",
+            )
+        elif plan.answer == "topic":
+            task = (before.get("turn_engine") or {}).get("pending") or {}
+            targets = (before.get("place_search") or {}).get("targets", [])
+            original = task.get("original_request")
+            if original:
+                replies.insert(0, f"이 요청을 이어가고 있었어요.\n{original}")
+            elif targets:
+                replies.insert(
+                    0, "최근에 찾은 장소는 " + ", ".join(t["query"] for t in targets) + "예요."
+                )
+            elif proposal:
+                replies.insert(0, f"‘{proposal.title}’ 코스 초안을 정리하고 있었어요.")
+            else:
+                replies.insert(0, "아직 이어갈 검색이나 코스 초안이 없어요.")
+        elif plan.answer == "map":
+            replies.insert(
+                0, "장소 후보나 코스에 있는 지도 아이콘을 누르면 네이버 지도에서 확인할 수 있어요."
+            )
+        elif plan.answer == "write_limit":
+            replies.insert(
+                0, "일정 확정이나 사진 삭제는 대신 할 수 없어요. 해당 화면에서 직접 눌러주세요."
             )
         elif not replies:
             replies.append(plan.reply or "원하는 날짜·지역이나 활동을 알려주세요.")

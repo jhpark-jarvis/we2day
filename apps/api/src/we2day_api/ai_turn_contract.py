@@ -1,13 +1,14 @@
 """One semantic decision per turn. No sentence classifiers or mutable directives here."""
 
 import copy
+import re
 from datetime import date, timedelta
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from we2day_api.ai_place_policy import Kind, norm
-from we2day_api.ai_tools import PlanningContext, WeatherArguments
+from we2day_api.ai_tools import PlanningContext
 
 
 def uncertain_fields(context):
@@ -28,7 +29,7 @@ class Strict(BaseModel):
 
 class DateSpec(Strict):
     mode: Literal["absolute", "offset", "weekday"]
-    value: str = Field(default="", max_length=10)
+    value: str | None = Field(default=None, max_length=10)
     days: int = Field(default=0, ge=-366, le=366)
     weekday: int = Field(default=0, ge=0, le=6)
     weeks: int = Field(default=0, ge=-52, le=52)
@@ -49,6 +50,8 @@ class DateSpec(Strict):
                     raise ValueError("Date out of range")
                 return result.isoformat()
         if self.mode == "absolute":
+            if not self.value:
+                raise ValueError("Missing date value")
             result = date.fromisoformat(self.value)
         elif self.mode == "offset":
             result = today + timedelta(days=self.days)
@@ -109,7 +112,7 @@ class SearchTask(Strict):
         "Never translate, paraphrase, combine spellings or replace it with a category label.",
     )
     kind: Kind = "any"
-    mode: Literal["category", "exact_name"] = Field(
+    mode: Literal["category", "exact_name", "nearby"] = Field(
         default="category",
         description=(
             "category for any activity, facility type, food or service keyword, kept verbatim; "
@@ -119,6 +122,7 @@ class SearchTask(Strict):
     area: str = Field(default="", max_length=100)
     anchor_ref: str = Field(default="", pattern=r"^(?:activity_(?:[1-9]|1[0-9]|20))?$")
     category_retrieval: bool = False
+    qualifier: str = Field(default="", max_length=100)
 
 
 class ReadTask(Strict):
@@ -126,6 +130,37 @@ class ReadTask(Strict):
     date: DateSpec | None = None
     title: str = Field(default="", max_length=100)
     plan_id: str = Field(default="", max_length=36, pattern=r"^(?:[0-9a-fA-F-]{36})?$")
+
+
+class WeatherTask(Strict):
+    city: str = Field(min_length=2, max_length=40, pattern=r"^[가-힣a-zA-Z -]+$")
+    date: DateSpec | str | None = Field(
+        default=None, description="Exact user date phrase. Null for the current forecast."
+    )
+
+    def forecast_day(self, latest, today):
+        from we2day_api.ai_dialogue import date_value
+
+        mentions = re.findall(
+            r"(?:20\d{2}|2100)-\d{2}-\d{2}|"
+            r"(?:20\d{2}|2100)년\s*\d{1,2}월\s*\d{1,2}일|"
+            r"(?:이번|다음)\s*주\s*(?:[월화수목금토일]요일|말)|"
+            r"\d{1,2}월\s*\d{1,2}일|오늘|내일|모레",
+            latest,
+        )
+        days = {date_value(phrase, today)[0] for phrase in mentions}
+        source = self.date.source if isinstance(self.date, DateSpec) else self.date
+        if mentions and None in days:
+            raise ValueError("Weather date needs clarification")
+        if len(days) == 1:
+            return next(iter(days))
+        if len(days) > 1 and source and norm(source) in norm(latest):
+            parsed, ambiguity = date_value(source, today)
+            if parsed in days and not ambiguity:
+                return parsed
+        if not mentions and not source:
+            return today.isoformat()
+        raise ValueError("Weather date must quote a single date from latest user")
 
 
 class Preferences(Strict):
@@ -182,7 +217,9 @@ class TurnPlan(Strict):
         "edit for explicit patches; clarify ONLY when information is missing; "
         "resume for an answer to the open pending question."
     )
-    answer: Literal["conversation", "date", "status", "help"] = "conversation"
+    answer: Literal["conversation", "date", "status", "help", "topic", "map", "write_limit"] = (
+        "conversation"
+    )
     reply: str = Field(default="", max_length=1200)
     query_date: DateSpec | None = Field(
         default=None,
@@ -192,10 +229,9 @@ class TurnPlan(Strict):
     searches: list[SearchTask] = Field(
         default_factory=list,
         max_length=4,
-        description="Actual required place searches. For a NEW plan without chosen/selected "
-        "place evidence, this must not be empty. Preserve correct searches during schema repair.",
+        description="Actual place searches. Leave empty to ask for missing activity or place.",
     )
-    weather: list[WeatherArguments] = Field(default_factory=list, max_length=2)
+    weather: list[WeatherTask] = Field(default_factory=list, max_length=2)
     reads: list[ReadTask] = Field(default_factory=list, max_length=2)
     selected: bool = False
     inspect: bool = False

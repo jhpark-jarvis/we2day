@@ -19,7 +19,7 @@ from we2day_api.prompt_bundle import PROMPT
 
 
 @cache
-def format_json(selected_allowed=True, kind=None, activity_count=None, needs_search=False):
+def format_json(selected_allowed=True, kind=None, activity_count=None):
     schema = compact_schema(WireTurn.model_json_schema())
     if kind is not None:
         schema["properties"]["decision"] = {"$ref": "#/$defs/" + KINDS[kind].__name__}
@@ -105,9 +105,8 @@ def format_json(selected_allowed=True, kind=None, activity_count=None, needs_sea
             "area",
             "category_retrieval",
         ]
-    if needs_search and "PlanTurn" in definitions:
+    if "PlanTurn" in definitions:
         definitions["PlanTurn"]["required"] = ["kind", "searches", "delta"]
-        definitions["PlanTurn"]["properties"]["searches"]["minItems"] = 1
     return json.dumps(
         {
             "type": "json_schema",
@@ -149,7 +148,7 @@ def messages(body, context, proposal, today, kind=None):
         ]
     value["unverified_conditions"] = sorted(uncertain_fields(context))
     latest = body.brief.message() if body.brief else body.messages[-1].content
-    if kind in {"plan", "edit"}:
+    if kind in {"plan", "edit", "read", "search"}:
         candidate, question = date_value(latest, today)
         value["latest_calendar_candidate"] = None if question else candidate
     for key in value["unverified_conditions"]:
@@ -185,11 +184,13 @@ async def select_turn(
             body, context, today, settings, client, budget, stats, deadline, bool(proposal)
         )
     )
-    direct = ready_route(route, body, context, today)
+    direct = ready_route(route, body, context, today, proposal)
     if direct is not None:
         try:
             return validate(direct) if validate else direct
         except ValueError:
+            if route.kind == "choice_plan":
+                raise HTTPException(502, "ai_selection_failed") from None
             pass  # Same fixed operation still needs arguments, never another intent decision.
     request_messages = messages(body, context, proposal, today, kind=route.kind)
     diagnostics = []
@@ -217,7 +218,6 @@ async def select_turn(
                     bool(body.selected_places),
                     route.kind,
                     len(proposal.activities) if proposal else 0,
-                    not (proposal or body.selected_places or body.chosen_places),
                 )
             ),
             "max_tokens": 1600,
@@ -274,17 +274,6 @@ async def select_turn(
                 decoded,
                 request_source=body.brief.message() if body.brief else body.messages[-1].content,
             )
-            if decision.operation == "plan" and not (
-                decision.searches
-                or body.selected_places
-                or body.chosen_places
-                or proposal
-                or decision.delta.activities
-                or context.get("activities")
-                or body.brief
-                and body.brief.activities
-            ):
-                raise ValueError("plan_sources_required")
             # Resolve/validate values BEFORE any tools or mutations, including invalid ISO dates.
             decision.delta.values(today)
             if decision.query_date:
@@ -295,6 +284,22 @@ async def select_turn(
                 decision.pending = "resolve"
             if validate:
                 decision = validate(decision)
+            # A region can be valid on its own yet incomplete for a compound
+            # reply. Recheck once inside the existing shared call budget, before
+            # any search or write. An empty recheck leaves a targeted question.
+            if (
+                attempt == 0
+                and stats.counts["model_calls"] < 3
+                and route.kind == "resume"
+                and decision.operation == "plan"
+                and decision.delta.region
+                and decision.delta.region != body.messages[-1].content.strip()
+                and not (
+                    decision.searches or proposal or body.chosen_places or body.selected_places
+                )
+            ):
+                diagnostics = [{"type": "check_additional_activities"}]
+                continue
             return decision
         except (
             ValueError,

@@ -727,7 +727,8 @@ class ToolSession:
                 items = []
                 for item in results.items:
                     self.observe_coordinates(item)
-                    if not self.policy.relevant(item, args):
+                    direct = self.policy.relevant(item, args) and not self.policy.unconfirmed_goal
+                    if not direct and not self.policy.unconfirmed(item, args):
                         if args.mode != "exact_name" and self.policy.eligible(item, args):
                             self.relevance_pool.append((query, args, item))
                         continue
@@ -738,6 +739,8 @@ class ToolSession:
                         coordinates=item.coordinates,
                     )
                     if candidate:
+                        if not direct and candidate.ref not in self.fresh_refs:
+                            candidate.match = "related"
                         self.fresh_refs.add(candidate.ref)
                         actual = source_kind(item.category)
                         self.candidate_kinds[candidate.ref] = (

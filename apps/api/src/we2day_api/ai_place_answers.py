@@ -115,8 +115,8 @@ def candidate_reply(session, followup=""):
         rows.append("일부 활동은 조건에 맞는 후보를 확인하지 못했어요.")
     if any(item.match == "related" for item in candidates):
         rows.append(
-            "관련 후보는 업종을 참고한 제안이에요. "
-            "요청한 메뉴·시설 등은 지도에서 확인하고 직접 선택해 주세요."
+            "확인 필요로 표시된 후보는 지역·거리나 메뉴·시설 등 추가 조건을 "
+            "지도에서 확인한 뒤 선택해 주세요."
         )
     return "\n".join([heading, *rows])
 

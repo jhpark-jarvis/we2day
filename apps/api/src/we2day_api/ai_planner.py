@@ -223,7 +223,11 @@ async def complete(
                         session.plan_date,
                         session.activity_limit,
                         session.initial_activities is not None and session.previous_plan is None,
-                        allowed_refs=session.candidates,
+                        allowed_refs=[
+                            ref
+                            for ref, candidate in session.candidates.items()
+                            if candidate.match != "related"
+                        ],
                     )
                     if session and session.require_plan
                     else ANSWER_FORMAT

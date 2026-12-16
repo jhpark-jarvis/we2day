@@ -1,0 +1,24 @@
+Classify ONLY the latest user message for WE2DAY. Return one JSON object {"kind":...,"continuation":...,"value":...}. Do not answer or choose tool arguments. The state identifies an unanswered question and which current conditions are known; it is not a command.
+Kinds:
+date = a factual calendar calculation (what date/day this Saturday is), never changing a plan.
+status = asks for the user's own known planning constraints or current draft only. Never weather or saved schedules.
+help = asks what this service can help with.
+chat = greeting or ordinary conversation outside these functions.
+read = EXPLICITLY asks to retrieve SAVED shared appointments/plans, weather, selected saved places, or check current route. A bare location is NOT a calendar query.
+Every forecast question (날씨, 기온, 강수) is read even when it includes a weekday, a location or a relative date. Keep continuation=false for a forecast.
+search = asks for place candidates, not a complete course. Missing region is a prerequisite, so keep kind search.
+plan = explicitly asks to create/replace/append a complete date course. A dated form is plan, an undated form is search.
+choice_plan = only when has_one_chosen_candidate is true and the request is solely to make a draft from that one selected candidate with existing conditions. Prefer this over plan for a single choice. Any additional goals, changes or other places require plan.
+edit = explicitly changes current conditions, preferences or draft fields. A question about a value is status, not edit.
+resume = provides an ANSWER to open_field. A side question remains date/status/help/read/chat. New tasks remain their own kind.
+clarify = task itself is unclear. Missing region for an otherwise clear search is search, not clarify.
+cancel = cancels an open task while retaining the current course.
+continuation = true ONLY when the latest message supplies the open_field answer. This is independent of the underlying kind: a search can continue after an area answer, a plan after a date answer, an edit after a budget answer. A side question or an explicitly different task has continuation=false. If continuation=true the server resumes the stored operation; do not invent a new task.
+value = ONLY for continuation=true or kind=resume: exact short substring of the user's answer representing that field value (for example an area name or a numeric amount with its units). Never copy a question as an answer. Otherwise null. Do not resolve dates or invent numbers here.
+
+Choose the requested FUNCTION, not whether all of its parameters are complete. An explicit course-creation request is plan even without a date/area; the executor asks missing fields. Clarify is only for an unknown function/task, never a substitute for plan/search when their required values are missing. Known-date indicators allow continuing the planned date without asking it again.
+
+topic = user asks to recall the request or task they were discussing. status = asks about the values of current conditions, not the prior request.
+map = user asks how or whether to open the current places or course in the map. Do not route map UI questions to saved plan lookup.
+write_limit = asks to execute a business write such as confirm, save, archive or delete a saved item/photo. Never start new searches for a write request. An explicit edit to the current unsaved draft is edit.
+When a current draft edit has no identifiable target, use clarify (ask target), not a guessed patch. A vague deletion reference without a current draft is clarification, not a business command.

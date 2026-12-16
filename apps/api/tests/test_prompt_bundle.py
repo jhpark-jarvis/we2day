@@ -32,8 +32,8 @@ def resource_copy(tmp_path):
 
 
 def test_immutable_release_and_cross_platform_digest(resource_copy):
-    assert PROMPT.version == "we2-ai-2026-11-12-v44"
-    assert PROMPT.sha256 == "a3daae9269618f78e8bca1e5b1dd435e94b4c1a95926e52fcc40a3b9367ab3d6"
+    assert PROMPT.version == "we2-ai-2026-11-18-v45"
+    assert PROMPT.sha256 == "97652570bd842679d37e8301da4d5ffad0d94a6333055acca8052d8d46491e7a"
     assert PROMPT.interpret
     for path in (resource_copy / PROMPT.version).iterdir():
         path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
@@ -76,6 +76,9 @@ def test_each_operation_prompt_is_present_and_isolated():
         "resume",
         "clarify",
         "cancel",
+        "topic",
+        "map",
+        "write_limit",
     }
     for kind, value in operations.items():
         assert ("Fixed operation " + kind) in value

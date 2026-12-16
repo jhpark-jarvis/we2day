@@ -22,6 +22,7 @@ class SearchTarget(BaseModel):
     kind: Kind = "any"
     query: str = Field(min_length=1, max_length=50, pattern=r"^[가-힣A-Za-z0-9 ]+$")
     category_retrieval: bool = False
+    qualifier: str = Field(default="", max_length=100)
 
     @model_validator(mode="after")
     def bounded_category(self):
@@ -34,6 +35,8 @@ class SearchTarget(BaseModel):
         value = handler(self)
         if not self.category_retrieval:
             value.pop("category_retrieval", None)
+        if not self.qualifier:
+            value.pop("qualifier", None)
         return value
 
 

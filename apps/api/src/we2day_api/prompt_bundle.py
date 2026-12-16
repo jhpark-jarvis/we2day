@@ -74,6 +74,8 @@ def read_bundle(root: Traversable) -> PromptBundle:
             "clarify",
             "cancel",
         }
+        if int(version.rsplit("v", 1)[1]) >= 45:
+            expected_operations.update({"topic", "map", "write_limit"})
         if (
             not isinstance(operations, dict)
             or set(operations) != expected_operations

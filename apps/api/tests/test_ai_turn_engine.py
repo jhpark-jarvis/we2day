@@ -220,10 +220,13 @@ def test_grounded_completion_uses_the_same_responses_protocol_and_reference_cont
 
 def test_edit_metadata_cannot_be_written_as_activity_goals_and_repair_is_atomic(monkeypatch):
     flow = EngineFlow(monkeypatch, BASE, PROPOSAL)
+    # A named activity still needs model extraction and validation. An exact
+    # ordinal + clock now completes in the typed edit path tested below.
+    request = "두 번째 활동인 차 마시는 시간만 18:00으로 바꿔줘"
     wrong = decision(
         operation="edit",
         delta={
-            "evidence": "두 번째 활동 시간만 18:00으로 바꿔줘",
+            "evidence": request,
             "activities": ["activity_2", "time", "absolute", "18:00"],
         },
     )
@@ -233,7 +236,7 @@ def test_edit_metadata_cannot_be_written_as_activity_goals_and_repair_is_atomic(
     )
     result = asyncio.run(
         flow.turn(
-            "두 번째 활동 시간만 18:00으로 바꿔줘",
+            request,
             wrong,
             responses=[native(("plan_turn", wrong)), native(("plan_turn", correct))],
         )
@@ -986,18 +989,16 @@ def test_legacy_region_is_preserved_but_requires_confirmation_before_implicit_se
     assert confirmed.candidates
 
 
-def test_new_course_without_searches_or_explicit_evidence_is_rejected(monkeypatch):
-    flow = EngineFlow(monkeypatch, {**BASE, "activities": []})
+def test_new_course_without_activity_asks_before_searching(monkeypatch):
+    flow = EngineFlow(
+        monkeypatch,
+        {**BASE, "activities": [], "turn_engine": {"version": 1, "unverified_fields": []}},
+    )
     missing = decision(act="request", operation="plan")
-    with pytest.raises(HTTPException):
-        asyncio.run(
-            flow.turn(
-                "코스 만들어줘",
-                {},
-                responses=[native(("plan_turn", missing)), native(("plan_turn", missing))],
-            )
-        )
-    assert not flow.queries and flow.store.version == 0
+    result = asyncio.run(flow.turn("코스 만들어줘", missing))
+    assert result.plan is None
+    assert result.context.turn_engine["pending"]["field"] == "target"
+    assert not flow.queries and flow.store.version == 1
 
 
 def test_explicit_saved_place_answers_location_using_verified_row_not_alias(monkeypatch):
@@ -1522,13 +1523,183 @@ def test_answer_slot_is_quoted_and_does_not_reinterpret_a_side_question():
     from we2day_api.ai_turn_routing import Route, ready_route
 
     body = ai_planner.ChatInput.model_validate(
-        {"messages": [{"role": "user", "content": "성수동에서 보면 돼"}]}
+        {"messages": [{"role": "user", "content": "성수동"}]}
     )
     context = {**BASE, "turn_engine": {"pending": {"field": "region", "resume": "search"}}}
     plan = ready_route(Route(kind="resume", value="성수동"), body, context, TODAY)
     assert plan.delta.region == "성수동" and plan.operation == "resume"
     assert ready_route(Route(kind="resume", value="다른 동네"), body, context, TODAY) is None
     assert ready_route(Route(kind="status"), body, context, TODAY).operation == "answer"
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("region", "부산 서면", "부산 서면에서 밥 먹고 카페 가고 싶어."),
+        ("region", "성수동", "성수동에서 보면 돼"),
+        ("transport", "도보", "도보로 갈게. 점심은 빼고 전시만 보자."),
+        ("date", "내일", "내일 오후 세 시에 시작할래"),
+        ("budget", "5만원", "5만원, 대중교통으로 바꿔줘"),
+        ("budget", "5만원", "-5만원"),
+        ("region", None, "선택한 곳에서 식사하고 산책도 할래"),
+    ],
+)
+def test_resume_with_additional_text_requires_full_extraction(field, value, message):
+    from we2day_api.ai_turn_routing import Route, ready_route
+
+    body = ai_planner.ChatInput.model_validate({"messages": [{"role": "user", "content": message}]})
+    if value is None:
+        body = body.model_copy(update={"chosen_places": [{"title": "선택한 곳"}]})
+    context = {"turn_engine": {"pending": {"field": field, "resume": "plan"}}}
+    assert ready_route(Route(kind="resume", value=value), body, context, TODAY) is None
+
+
+def test_wire_decodes_only_nullable_search_text_defaults():
+    from we2day_api.ai_turn_wire import decode_turn
+
+    target = {"target": "비건 음식", "area": None, "anchor_ref": None, "qualifier": None}
+
+    def decode(search):
+        return decode_turn({"decision": {"kind": "search", "searches": [search]}})
+
+    task = decode(target).searches[0]
+    assert (task.area, task.anchor_ref, task.qualifier) == ("", "", "")
+    assert target["qualifier"] is None
+    for key in ("target", "kind", "mode", "category_retrieval", "unknown"):
+        with pytest.raises(ValidationError):
+            decode({**target, key: None})
+    with pytest.raises(ValidationError):
+        decode({**target, "anchor_ref": "invalid"})
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("역삼에서 식사를 하고 카페 가자", ["식사", "카페"]),
+        ("역삼 근처에서 과학관이랑 공원, 서점 가고 싶어.", ["과학관", "공원", "서점"]),
+        ("역삼에서 밥 먹고 카페 가고 싶어.", ["밥", "카페"]),
+        ("역삼에서 서점이랑 카페 말고 공원", []),
+        ("역삼에서 서점과 카페, 5만원 이내", []),
+        ("역삼에서 서점이랑 카페거리", []),
+        ("역삼에서 서점이나 카페", []),
+        ("역삼에서 동물병원과 카페", []),
+        ("역삼에서 공원과 카페와 서점과 영화와 도서관", []),
+    ],
+)
+def test_only_fully_covered_region_lists_can_supply_search_labels(text, expected):
+    from we2day_api.ai_turn_routing import region_goals
+
+    assert [g["target"] for g in region_goals(text, "역삼")] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "index", "time"),
+    [
+        ("첫 번째 활동 시작 시간만 오후 5시로 바꿔줘. 다른 조건은 그대로.", 0, "17:00"),
+        ("두 번째 활동 시간만 18:00으로 바꿔줘", 1, "18:00"),
+        ("마지막 일정 시각을 오전 11시 30분으로 수정해줘", 1, "11:30"),
+    ],
+)
+def test_typed_clock_edit_preserves_all_other_fields(monkeypatch, text, index, time):
+    flow = EngineFlow(monkeypatch, BASE, PROPOSAL)
+    result = asyncio.run(flow.turn(text, decision(operation="edit")))
+    expected = PlanContent.model_validate(PROPOSAL)
+    expected.activities[index].time = time
+    assert result.plan == expected and len(flow.models) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "첫 번째 시간만 5시로 바꿔줘",
+        "두 번째 시간만 18:00으로 바꿔줘. 예산도 줄여줘",
+        "첫 번째 시간만 18:00으로 바꿔줘?",
+        "세 번째 시간만 14:00으로 바꿔줘",
+        "마지막 시간만 오후 13시로 바꿔줘",
+    ],
+)
+def test_ambiguous_clocks_and_more_changes_require_full_extraction(text):
+    from we2day_api.ai_turn_routing import activity_clock_edit
+
+    assert activity_clock_edit(text, PlanContent.model_validate(PROPOSAL)) is None
+
+
+@pytest.mark.parametrize(
+    "previous", [None, {"field": "region", "resume": "search", "searches": []}]
+)
+def test_unknown_reference_does_not_open_a_speculative_search(monkeypatch, previous):
+    context = {**BASE, "turn_engine": {"version": 1, "pending": previous}}
+    flow = EngineFlow(monkeypatch, context, None)
+    plan = {
+        "act": "request",
+        "operation": "clarify",
+        "ask": "activities",
+        "resume": "search",
+        "delta": {"clear": ["activities"], "evidence": "그거 빼줘."},
+    }
+    result = asyncio.run(flow.turn("그거 빼줘.", plan))
+    assert result.context.activities == BASE["activities"]
+    assert "어떤" in result.reply
+    assert not result.plan and not flow.queries
+    assert result.context.model_dump()["turn_engine"].get("pending") == previous
+
+
+def test_wire_treats_missing_optional_edit_settings_as_no_other_changes(monkeypatch):
+    flow = EngineFlow(monkeypatch, BASE, PROPOSAL)
+    payload = {
+        "operation": "edit",
+        "preferences": None,
+        "searches": None,
+        "pending": None,
+        "suppress_resume": None,
+        "activity_edits": [{"ref": "activity_1", "operation": "update", "time": "17:00"}],
+    }
+    result = asyncio.run(flow.turn("첫 번째 활동 시작 시간만 오후 5시로 바꿔줘.", payload))
+    expected = PlanContent.model_validate(PROPOSAL)
+    expected.activities[0].time = "17:00"
+    assert result.plan == expected and not flow.queries
+
+
+def test_wire_never_relaxes_required_or_unknown_fields():
+    from we2day_api.ai_turn_wire import decode_turn
+
+    for payload in (
+        {"kind": "search", "searches": None},
+        {"kind": "cancel", "preferences": None},
+        {"kind": "cancel", "searches": None},
+        {"kind": "edit", "suppress_resume": "no"},
+    ):
+        with pytest.raises(ValidationError):
+            decode_turn({"decision": payload})
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+def test_region_and_activity_resume_does_not_silently_drop_goals(monkeypatch, repaired):
+    context = {
+        **BASE,
+        "region": "",
+        "activities": [],
+        "turn_engine": {
+            "version": 1,
+            "pending": {"field": "region", "resume": "plan", "searches": []},
+        },
+    }
+    flow = EngineFlow(monkeypatch, context)
+    message = "서면에서 식당이랑 카페 가고 싶어."
+    partial = {"operation": "resume", "delta": {"region": "서면", "evidence": message}}
+    targets = [{"target": "식당", "kind": "restaurant"}, {"target": "카페", "kind": "cafe"}]
+    responses = [
+        native(("plan_turn", partial)),
+        native(("plan_turn", {**partial, "searches": targets if repaired else []})),
+    ]
+    result = asyncio.run(flow.turn(message, partial, responses=responses))
+    assert len(flow.models) == 3
+    assert "check_additional_activities" in flow.models[-1]["messages"][0]["content"]
+    assert result.context.region == "서면" and str(result.context.date) == BASE["date"]
+    if repaired:
+        assert sorted(flow.queries) == [("places", "서면 식당"), ("places", "서면 카페")]
+    else:
+        assert not flow.queries and "서면" in result.reply and "어떤 활동" in result.reply
 
 
 def test_argument_extraction_cannot_switch_a_fixed_search_into_a_calendar_read(monkeypatch):
@@ -2357,15 +2528,196 @@ def test_only_the_fixed_operation_instructions_are_sent_with_one_leading_system(
     assert actual[-1]["content"] == body.messages[-1].content
 
 
-def test_new_plan_requires_a_search_when_no_verified_place_source_is_available():
+def test_new_plan_schema_represents_missing_search_goals():
     from we2day_api.ai_turn_selector import format_json
 
-    schema = json.loads(format_json(False, "plan", 0, True))["json_schema"]["schema"]
+    schema = json.loads(format_json(False, "plan", 0))["json_schema"]["schema"]
     plan = schema["$defs"]["PlanTurn"]
     assert plan["required"] == ["kind", "searches", "delta"]
-    assert plan["properties"]["searches"]["minItems"] == 1
-    chosen = json.loads(format_json(False, "plan", 0, False))["json_schema"]["schema"]
-    assert chosen["$defs"]["PlanTurn"]["required"] == ["kind", "delta"]
+    assert "minItems" not in plan["properties"]["searches"]
+
+
+def test_search_qualifier_does_not_block_retrieval_or_become_a_verified_fact(monkeypatch):
+    from we2day_api.places import SearchResults
+
+    class PublicSearch:
+        def __init__(self, *args):
+            pass
+
+        async def perform(self, action):
+            assert action == ("places", "성수동 카페")
+            return SearchResults.model_validate(
+                {
+                    "items": [
+                        {
+                            "title": "공개 카페",
+                            "address": "서울 성동구 성수동 1",
+                            "category": "카페",
+                        },
+                        {
+                            "title": "다른 업종",
+                            "address": "서울 성동구 성수동 2",
+                            "category": "서점",
+                        },
+                    ]
+                }
+            )
+
+    flow = EngineFlow(monkeypatch, {**BASE, "turn_engine": {"version": 1, "unverified_fields": []}})
+    monkeypatch.setattr(ai_planner, "ToolIO", PublicSearch)
+    result = asyncio.run(
+        flow.turn(
+            "성수동에서 조용히 얘기할 카페 후보만 찾아줘",
+            decision(
+                act="request",
+                operation="search",
+                searches=[
+                    {
+                        "target": "카페",
+                        "kind": "cafe",
+                        "area": "성수동",
+                        "qualifier": "조용히 얘기할",
+                    }
+                ],
+            ),
+        )
+    )
+    assert [(c.title, c.match) for c in result.candidates] == [("공개 카페", "related")]
+    assert result.plan is None and "확인 필요" in result.reply
+    assert result.context.place_search["targets"][0]["qualifier"] == "조용히 얘기할"
+
+
+@pytest.mark.parametrize(
+    ("text", "answer", "expected"),
+    [
+        ("뭘 부탁했었지?", "topic", "도서관 후보"),
+        ("뭘 부탁했었지?", "status", "도서관 후보"),
+        ("지도에서 확인할 수 있어?", "map", "네이버 지도"),
+        ("그대로 확정해줘", "write_limit", "직접"),
+    ],
+)
+def test_information_about_current_search_never_runs_or_changes_the_task(
+    monkeypatch, text, answer, expected
+):
+    context = {
+        **BASE,
+        "turn_engine": {
+            "version": 1,
+            "pending": {
+                "field": "region",
+                "resume": "search",
+                "searches": [],
+                "original_request": "도서관 후보를 찾아줘",
+            },
+        },
+    }
+    flow = EngineFlow(monkeypatch, context)
+    result = asyncio.run(flow.turn(text, decision(answer=answer)))
+    assert expected in result.reply and not flow.queries and result.plan is None
+    assert result.context.turn_engine["pending"] == context["turn_engine"]["pending"]
+
+
+def test_weather_tool_date_uses_the_requested_calendar_day():
+    from we2day_api.ai_turn_engine import compile_turn
+    from we2day_api.ai_turn_wire import decode_turn
+
+    text = "다음 주 토요일 서울 날씨는?"
+    body = ai_planner.ChatInput.model_validate({"messages": [{"role": "user", "content": text}]})
+    plan = decode_turn(
+        {
+            "decision": {
+                "kind": "read",
+                "weather": [{"city": "서울", "date": "2026-11-21"}],
+            }
+        }
+    )
+    compiled = compile_turn(plan, body, BASE, None, date(2026, 11, 18))
+    assert compiled.weather[0].date == "2026-11-28"
+    assert compiled.delta.date is None
+
+
+def test_multiple_weather_dates_are_bound_to_the_quoted_phrases():
+    from we2day_api.ai_turn_contract import WeatherTask
+
+    today = date(2026, 11, 18)
+    latest = "서울 오늘, 부산 내일 날씨"
+    assert WeatherTask(city="서울", date="오늘").forecast_day(latest, today) == "2026-11-18"
+    assert WeatherTask(city="부산", date="내일").forecast_day(latest, today) == "2026-11-19"
+    with pytest.raises(ValueError, match="quote"):
+        WeatherTask(city="부산", date="2026-11-21").forecast_day(latest, today)
+
+
+def test_exact_name_uses_identity_even_without_a_provider_genre_mapping():
+    from we2day_api.ai_place_policy import PlacePolicy, SearchArguments
+    from we2day_api.places import PlaceResult
+
+    args = SearchArguments(
+        query="공개천문시설", mode="exact_name", name="공개천문시설", kind="museum", area="과천시"
+    )
+    policy = PlacePolicy()
+    item = PlaceResult(title="공개천문시설", category="관람,체험>천문대", address="경기도 과천시 1")
+    assert policy.relevant(item, args)
+    assert not policy.relevant(item.model_copy(update={"title": "공개천문시설 기념품점"}), args)
+    assert not policy.relevant(item.model_copy(update={"address": "경기도 수원시 1"}), args)
+
+
+def test_neighborhood_alias_candidates_are_unconfirmed_and_city_bounded():
+    from we2day_api.ai_place_policy import PlacePolicy, SearchArguments
+    from we2day_api.places import PlaceResult
+
+    args = SearchArguments(query="부산 서면 카페", kind="cafe", area="부산 서면")
+    policy = PlacePolicy(allow_locality_candidates=True)
+    item = PlaceResult(
+        title="공개카페", category="음식점>카페", roadAddress="부산광역시 부산진구 1"
+    )
+    assert not policy.relevant(item, args)
+    assert policy.unconfirmed(item, args)
+    assert not policy.unconfirmed(
+        item.model_copy(update={"roadAddress": "서울특별시 중구 1"}), args
+    )
+    assert not policy.unconfirmed(item.model_copy(update={"category": "서점"}), args)
+
+
+def test_course_with_only_unconfirmed_locations_offers_selection_before_generation(monkeypatch):
+    from we2day_api.places import SearchResults
+
+    class Search:
+        def __init__(self, *args):
+            pass
+
+        async def perform(self, action):
+            assert action == ("places", "부산 서면 카페")
+            return SearchResults.model_validate(
+                {
+                    "items": [
+                        {
+                            "title": "공개 카페",
+                            "roadAddress": "부산광역시 부산진구 1",
+                            "category": "카페",
+                        }
+                    ]
+                }
+            )
+
+    flow = EngineFlow(
+        monkeypatch,
+        {**BASE, "region": "부산 서면", "turn_engine": {"version": 1, "unverified_fields": []}},
+    )
+    monkeypatch.setattr(ai_planner, "ToolIO", Search)
+    result = asyncio.run(
+        flow.turn(
+            "부산 서면 카페 한 곳으로 코스 만들어줘",
+            decision(
+                operation="plan",
+                searches=[
+                    {"target": "카페", "kind": "cafe", "area": "부산 서면"},
+                ],
+            ),
+        )
+    )
+    assert result.plan is None and "선택하면 코스 초안" in result.reply
+    assert result.candidates[0].match == "related"
+    assert flow.stats[-1]["model_calls"] == 2
 
 
 def test_exact_venue_query_uses_the_same_identity_as_the_approved_search():
@@ -2482,6 +2834,77 @@ def test_unambiguous_verified_single_activity_needs_no_completion_inference(monk
     )
     assert result.plan.activities[0].time is None and result.plan.activities[0].cost is None
     assert flow.stats[-1]["model_calls"] == 2 and flow.stats[-1]["direct_verified_plans"] == 1
+
+
+def test_invalid_choice_route_cannot_create_a_course(monkeypatch):
+    flow = EngineFlow(monkeypatch, BASE)
+    invalid = native(("plan_turn", decision(act="request", operation="choice_plan")))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(flow.turn("코스 만들어줘", {}, responses=[invalid, invalid]))
+    assert error.value.detail == "ai_selection_failed"
+    assert flow.store.version == 0 and not flow.queries
+
+
+@pytest.mark.parametrize("route", ["plan", "choice_plan"])
+def test_choice_after_multiple_searches_uses_only_the_user_destination(monkeypatch, route):
+    context = {
+        **BASE,
+        "requirements": "",
+        "activities": ["서점", "식사"],
+        "place_search": {
+            "area": "성수동",
+            "targets": [
+                {"query": "서점", "kind": "bookstore"},
+                {"query": "식사", "kind": "restaurant"},
+            ],
+        },
+    }
+    flow = EngineFlow(monkeypatch, context)
+    chosen = {"title": "작은 책방", "address": "성수동 1", "destination": "작은 책방 (성수동 1)"}
+    result = asyncio.run(
+        flow.turn(
+            "선택한 한 곳만 코스로 정해줘.",
+            decision(act="request", operation=route),
+            chosen_places=[chosen],
+        )
+    )
+    assert not flow.queries and len(flow.models) == (1 if route == "choice_plan" else 2)
+    assert flow.stats[-1]["direct_verified_plans"] == 1
+    assert len(result.plan.activities) == 1
+    stop = result.plan.activities[0]
+    assert (stop.title, stop.place) == (chosen["title"], chosen["destination"])
+    assert stop.time is None and stop.cost is None
+    assert result.context.activities == [stop.title]
+    for key in ("date", "budget", "transport"):
+        assert getattr(result.plan, key) == BASE[key]
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    ["multiple", "previous", "append", "requirements", "new_activity", "window", "no_search"],
+)
+def test_chosen_destination_does_not_bypass_other_constraints(constraint):
+    from types import SimpleNamespace
+
+    from we2day_api.ai_tools import Candidate
+    from we2day_api.ai_turn_engine import verified_single_plan
+
+    chosen = Candidate(ref="p1", source="user", title="책방", destination="책방 (성수동)")
+    session = SimpleNamespace(chosen_candidate=chosen)
+    body = SimpleNamespace(selected_places=[], chosen_places=[chosen], brief=None)
+    working = {**BASE, "requirements": "", "place_search": {"targets": [{"query": "서점"}]}}
+    if constraint == "multiple":
+        body.chosen_places.append(chosen.model_copy(update={"ref": "p2"}))
+    if constraint == "no_search":
+        working.pop("place_search")
+    if constraint == "requirements":
+        working["requirements"] = "조용한 곳"
+    if constraint == "window":
+        working["intake"] = {"data": {"start_time": "13:00"}}
+    proposal = PlanContent.model_validate(PROPOSAL) if constraint == "previous" else None
+    mode = "append" if constraint == "append" else "replace"
+    changes = {"activities": ["산책"]} if constraint == "new_activity" else {}
+    assert verified_single_plan(session, [], working, body, proposal, mode, changes) is None
 
 
 def test_keyword_results_do_not_expand_into_other_activities_or_extra_inference(monkeypatch):
@@ -2619,3 +3042,131 @@ def test_mixed_general_and_known_kinds_keep_each_verified_search_result(monkeypa
     )
     assert {c.title for c in result.candidates} == {"수원 서점", "수원 카페"}
     assert result.plan is None and result.context.region == BASE["region"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_moves_are_simultaneous_against_final_positions(reverse):
+    data = copy.deepcopy(PROPOSAL)
+    data["activities"].extend([{"title": "전시"}, {"title": "식사"}])
+    before = PlanContent.model_validate(data)
+    patches = [
+        {"operation": "move", "ref": "activity_4", "to_index": 0},
+        {"operation": "move", "ref": "activity_3", "to_index": 1},
+        {"operation": "update", "ref": "activity_1", "time": "15:30"},
+    ]
+    plan = TurnPlan.model_validate(
+        decision(
+            act="request", operation="edit", activity_edits=patches[::-1] if reverse else patches
+        )
+    )
+    changed = edit_proposal(before, plan, {})
+    assert [a.title for a in changed.activities] == ["식사", "전시", "산책", "차"]
+    assert changed.activities[2].time == "15:30"
+    assert before.activities[0].time == "14:00"
+
+
+def test_ambiguous_move_destinations_are_rejected_before_execution():
+    plan = TurnPlan.model_validate(
+        decision(
+            act="request",
+            operation="edit",
+            activity_edits=[
+                {"ref": "activity_1", "operation": "move", "to_index": 0},
+                {"ref": "activity_2", "operation": "move", "to_index": 0},
+            ],
+        )
+    )
+    body = ai_planner.ChatInput.model_validate(
+        {"messages": [{"role": "user", "content": "둘을 앞으로 옮겨줘"}]}
+    )
+    with pytest.raises(ValueError, match="destination"):
+        validate_effects(plan, body, BASE, PlanContent.model_validate(PROPOSAL), TODAY)
+
+
+@pytest.mark.parametrize("tracking", [True, False])
+def test_followup_edit_preserves_separate_goals_and_tracks_derived_titles(monkeypatch, tracking):
+    initial = ["산책", "차"] if tracking else ["조용한 카페"]
+    flow = EngineFlow(monkeypatch, {**BASE, "activities": initial}, PROPOSAL)
+    for _ in range(6):
+        asyncio.run(flow.turn("지금 조건이 뭐야?", decision(answer="status")))
+    edited = asyncio.run(
+        flow.turn(
+            "첫 활동은 빼고 두 번째는 17시로 변경해줘",
+            decision(
+                act="request",
+                operation="edit",
+                activity_edits=[
+                    {"ref": "activity_1", "operation": "delete"},
+                    {"ref": "activity_2", "time": "17:00"},
+                ],
+            ),
+        )
+    )
+    assert edited.context.activities == (["차"] if tracking else initial)
+    assert edited.plan.activities[0].time == "17:00"
+    assert edited.plan.activities[0].place == "성수 카페"
+    assert edited.plan.preparation == ["우산"]
+    assert edited.context.budget == BASE["budget"]
+    followup = asyncio.run(flow.turn("지금 조건은?", decision(answer="status")))
+    assert followup.context.activities == edited.context.activities
+    assert followup.plan is None
+
+
+@pytest.mark.parametrize("steps", [2, 4, 7])
+@pytest.mark.parametrize("tracking", [True, False])
+def test_alternating_edits_survive_history_window(monkeypatch, steps, tracking):
+    extra = [
+        {"title": "전시", "place": "합성 전시장", "time": "17:00"},
+        {"title": "저녁", "place": "합성 식당", "time": "18:00"},
+    ]
+    initial = {**PROPOSAL, "activities": PROPOSAL["activities"] + extra}
+    names = [a["title"] for a in initial["activities"]]
+    goals = names if tracking else ["야외 활동", "조용한 곳"]
+    flow = EngineFlow(monkeypatch, {**BASE, "activities": goals}, initial)
+
+    def turn(text, **kwargs):
+        return asyncio.run(flow.turn(text, decision(**kwargs)))
+
+    def edit(text, **kwargs):
+        return turn(text, act="request", operation="edit", **kwargs)
+
+    for i in range(steps):
+        n = 2 + i
+        phrase = f"전체 예산을 {n}만원으로 바꿔 줘"
+        changed = edit(phrase, delta={"budget": n * 10000, "evidence": phrase})
+        assert changed.context.budget == n * 10000
+        assert changed.plan.budget == n * 10000
+        status = turn("다시 정리해 줄래?", answer="status")
+        assert status.context.budget == n * 10000 and status.plan is None
+        clock = f"14:{10 + i}"
+        changed = edit(
+            f"첫 번째는 {clock}에 시작하자", activity_edits=[{"ref": "activity_1", "time": clock}]
+        )
+        assert changed.plan.activities[0].time == clock
+        assert changed.plan.activities[1].time == "16:00"
+        assert changed.context.region == BASE["region"]
+        assert changed.context.requirements == BASE["requirements"]
+        assert changed.context.activities == goals
+        assert changed.plan.preparation == ["우산"]
+        assert changed.plan.budget == n * 10000
+        assert turn("그대로 두자", act="request", operation="cancel").plan is None
+    changed = edit(
+        "두 번째는 빼고 맨 마지막을 15분 늦춰",
+        activity_edits=[
+            {"ref": "activity_2", "operation": "delete"},
+            {"ref": "activity_4", "operation": "shift", "offset_minutes": 15},
+        ],
+    )
+    assert [a.time for a in changed.plan.activities] == [clock, "17:00", "18:15"]
+    assert changed.context.activities == (["산책", "전시", "저녁"] if tracking else goals)
+    status = turn("무슨 조건으로 잡았지?", answer="status")
+    assert status.context.activities == changed.context.activities
+    assert status.context.budget == n * 10000
+    assert status.context.transport == BASE["transport"]
+    changed = edit(
+        "전시는 그대로 두고 저녁만 18시로 해 줘",
+        activity_edits=[{"ref": "activity_3", "time": "18:00"}],
+    )
+    assert [a.time for a in changed.plan.activities] == [clock, "17:00", "18:00"]
+    assert [a.place for a in changed.plan.activities] == ["서울숲", "합성 전시장", "합성 식당"]
+    assert changed.plan.budget == n * 10000

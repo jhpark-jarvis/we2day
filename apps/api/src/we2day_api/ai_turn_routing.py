@@ -10,9 +10,10 @@ import httpx
 from fastapi import HTTPException
 from pydantic import Field
 
-from we2day_api.ai_dialogue import date_value
+from we2day_api.ai_dialogue import clock_value, date_value
+from we2day_api.ai_edits import targets
 from we2day_api.ai_model import structured_parameters
-from we2day_api.ai_place_policy import norm, relational_area
+from we2day_api.ai_place_policy import WORDS, norm, relational_area
 from we2day_api.ai_runtime import bounded_response
 from we2day_api.ai_turn_contract import DateSpec, Strict, TurnPlan
 from we2day_api.ai_wire import inference_usage, responses_inputs, responses_result
@@ -24,10 +25,14 @@ class Route(Strict):
         "date",
         "status",
         "help",
+        "topic",
+        "map",
+        "write_limit",
         "chat",
         "read",
         "search",
         "plan",
+        "choice_plan",
         "edit",
         "resume",
         "clarify",
@@ -53,10 +58,25 @@ async def classify(
         "has_region": bool(context.get("region")),
         "has_activity_goals": bool(context.get("activities")),
         "has_current_proposal": bool(body.proposal) if proposal_exists is None else proposal_exists,
+        "has_recent_search": bool(context.get("place_search")),
     }
     latest = body.brief.message() if body.brief else body.messages[-1].content
     schema = Route.model_json_schema()
     schema["required"] = ["kind", "continuation", "value"]
+    single_choice = (
+        len(body.chosen_places) == 1
+        and not (pending or state["has_current_proposal"] or body.selected_places or body.brief)
+        and bool(context.get("date") and (context.get("place_search") or {}).get("targets"))
+        and not context.get("requirements")
+        and not any(
+            ((context.get("intake") or {}).get("data") or {}).get(key)
+            for key in ("start_time", "end_time")
+        )
+    )
+    if single_choice:
+        state["has_one_chosen_candidate"] = True
+    else:
+        schema["properties"]["kind"]["enum"].remove("choice_plan")
     if not pending:
         # Resuming a nonexistent task is unavailable, not a second interpretation.
         schema["properties"]["continuation"] = {"type": "boolean", "enum": [False]}
@@ -138,11 +158,18 @@ async def classify(
             if choice.get("finish_reason") == "length" or message.get("tool_calls"):
                 raise ValueError("Invalid route")
             route = Route.model_validate(json.loads(message["content"]))
+            if route.kind == "choice_plan" and (
+                not single_choice or route.continuation or route.value
+            ):
+                raise ValueError("A single chosen candidate is required")
             if route.continuation:
                 if not pending or route.kind in {
                     "date",
                     "status",
                     "help",
+                    "topic",
+                    "map",
+                    "write_limit",
                     "read",
                     "chat",
                     "cancel",
@@ -175,12 +202,78 @@ def quoted_money(value):
     return int(total) if total == int(total) else None
 
 
-def ready_route(route, body, context, today):
+def region_goals(text, region):
+    """Bind an entire list of positive category labels after a quoted region.
+
+    Never split venue names or discard extra words, negation or preferences.
+    Incomplete coverage defers to the full argument extractor.
+    """
+    if not region or len(region) > 100 or not text.startswith(region) or relational_area(region):
+        return []
+    remainder = text[len(region) :].strip()
+    remainder = re.sub(r"^(?:근처|주변)?(?:에서|에)?\s*", "", remainder)
+    remainder = re.sub(
+        r"\s*(?:가고\s*싶어|가자|갈래|찾아\s*줘|추천해\s*줘|보여\s*줘|하고\s*싶어)(?:요)?[.!]*$",
+        "",
+        remainder,
+    ).strip(" .!")
+    words = {word: kind for kind, names in WORDS.items() for word in names}
+    # Short meal nouns are whole tokens only, never substring matches in names.
+    words.update(dict.fromkeys(("밥", "아침", "브런치"), "restaurant"))
+    tokens = "|".join(map(re.escape, sorted(words, key=len, reverse=True)))
+    item = re.compile(
+        rf"({tokens})(?:을|를)?\s*(?:(먹고|보고|마시고|갔다가|하고|그리고|이랑|랑|와|과|,|→)\s*|$)"
+    )
+    labels = []
+    while remainder and len(labels) < 4:
+        match = item.match(remainder)
+        if not match or (match[2] and match.end() == len(remainder)):
+            return []
+        labels.append(match[1])
+        remainder = remainder[match.end() :]
+    if remainder or len(labels) < 2 or len(set(labels)) != len(labels):
+        return []
+    return [{"target": label, "kind": words[label], "area": region} for label in labels]
+
+
+def activity_clock_edit(text, proposal):
+    """Resolve one unambiguous clock value only after a typed edit decision."""
+    if not proposal:
+        return None
+    match = re.fullmatch(
+        r"(?P<ordinal>(?:첫|두|세|네|\d+)\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막)"
+        r"\s*(?:활동|일정|장소)?\s*(?:시작\s*)?(?:시간|시각)(?:만|을|은)?\s*"
+        r"(?P<clock>\d{1,2}:\d{2}|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?)"
+        r"\s*(?:으?로)?\s*(?:바꿔|변경해|설정해|수정해|옮겨)\s*줘(?:요)?[.!, ]*"
+        r"(?:(?:다른|나머지)\s*(?:조건|내용|일정)은?\s*그대로[.! ]*)?",
+        text.strip(),
+    )
+    if not match:
+        return None
+    indices, invalid = targets(match["ordinal"], len(proposal.activities))
+    clock, question = clock_value(match["clock"])
+    if invalid or len(indices) != 1 or not clock or question:
+        return None
+    return TurnPlan.model_validate(
+        {
+            "act": "request",
+            "operation": "edit",
+            "pending": "resolve",
+            "activity_edits": [{"ref": f"activity_{indices[0] + 1}", "time": clock}],
+        }
+    )
+
+
+def ready_route(route, body, context, today, proposal=None):
     latest = body.brief.message() if body.brief else body.messages[-1].content
-    if route.kind in {"status", "help"}:
+    if route.kind == "choice_plan":
+        return TurnPlan(act="request", operation="plan", pending="resolve")
+    if route.kind in {"status", "help", "topic", "map", "write_limit"}:
         return TurnPlan(act="information", operation="answer", answer=route.kind)
     if route.kind == "cancel":
         return TurnPlan(act="request", operation="cancel", pending="resolve")
+    if route.kind == "edit":
+        return activity_clock_edit(latest, proposal)
     if route.kind == "date":
         parsed, question = date_value(latest, today)
         if parsed and not question:
@@ -197,9 +290,30 @@ def ready_route(route, body, context, today):
         return None
     field = pending["field"]
     value = route.value
-    if field == "region" and (body.selected_places or body.chosen_places) and not value:
-        return TurnPlan(act="slot_answer", operation="resume", selected=bool(body.selected_places))
-    if not value or norm(value) not in norm(latest):
+    if (
+        field == "region"
+        and route.continuation
+        and len(latest) <= 500
+        and pending.get("resume") in {"plan", "search"}
+        and not (pending.get("searches") or body.selected_places or body.chosen_places or proposal)
+        and not context.get("activities")
+        and (goals := region_goals(latest, value))
+    ):
+        return TurnPlan.model_validate(
+            {
+                "act": "slot_answer",
+                "operation": "resume",
+                "delta": {
+                    "region": value,
+                    "activities": [goal["target"] for goal in goals],
+                    "evidence": latest,
+                },
+                "searches": goals,
+            }
+        )
+    # The router quotes only the open slot. A longer message can add activities
+    # or change other conditions. Let the resume schema extract the entire turn.
+    if not value or not norm(value) or value != latest.strip():
         return None
     values = {}
     if field == "region" and len(value) <= 100 and not relational_area(value):
