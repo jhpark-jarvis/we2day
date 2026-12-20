@@ -1,6 +1,7 @@
 import json
 from uuid import uuid4
 
+import pytest
 import requests
 from pywebpush import WebPushException
 from test_push import ENDPOINT, b64, keys
@@ -127,6 +128,23 @@ def test_worker_cli_errors_never_print_driver_credentials(monkeypatch, capsys):
     assert "reminder_worker_connection" in output
 
 
+def test_only_explicit_worker_flags_enable_delivery(monkeypatch):
+    monkeypatch.setenv("WE2DAY_PUSH_ENABLED", "OFF")
+    monkeypatch.setenv("WE2DAY_REMINDER_WORKER_ENABLED", "")
+    assert not worker.WorkerSettings.from_environment().push_enabled
+    assert not worker.WorkerSettings.from_environment().reminder_worker_enabled
+    monkeypatch.setenv("WE2DAY_REMINDER_WORKER_ENABLED", "yes")
+    monkeypatch.setenv("WE2DAY_PUSH_ENABLED", "TrUe")
+    monkeypatch.setenv("WE2DAY_PUSH_PRIVATE_KEY", "private-key")
+    monkeypatch.setenv("WE2DAY_REMINDER_DATABASE_URL", "private-dsn")
+    settings = worker.WorkerSettings.from_environment()
+    assert settings.push_enabled and settings.reminder_worker_enabled
+    assert "private" not in repr(settings)
+    monkeypatch.setenv("WE2DAY_PUSH_ENABLED", "enabled")
+    with pytest.raises(ValueError, match="invalid_worker_flag"):
+        worker.WorkerSettings.from_environment()
+
+
 def test_empty_batch_skips_http_application_and_transport():
     import subprocess
     import sys
@@ -138,10 +156,11 @@ def test_empty_batch_skips_http_application_and_transport():
             """
 import sys
 from we2day_api import reminder_worker as worker
-worker.WorkerSettings()
+worker.WorkerSettings.from_environment()
 worker.query = lambda conn, sql, args=(): True if sql == worker.ACL_CHECK else []
 assert worker.run_once(None, None) == {"claimed": 0}
-for name in ("fastapi", "we2day_api.calendar", "we2day_api.push", "pywebpush", "requests"):
+for name in ("fastapi", "we2day_api.calendar", "we2day_api.push", "pywebpush", "requests",
+             "pydantic", "pydantic_settings"):
     assert name not in sys.modules, name
 """,
         ],

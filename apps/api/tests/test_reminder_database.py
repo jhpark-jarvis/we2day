@@ -97,6 +97,16 @@ def finish(dsn, job, outcome):
     return worker(dsn, "finish_delivery", job["id"], job["lease"], outcome)
 
 
+def test_worker_timeouts_are_scoped_to_each_transaction(database_url):
+    with psycopg.connect(database_url, autocommit=True, prepare_threshold=None) as connection:
+        settings = (
+            "select current_setting('statement_timeout') || ',' || current_setting('lock_timeout')"
+        )
+        before = connection.execute(settings).fetchone()
+        assert query(connection, settings) == "10s,2s"
+        assert connection.execute(settings).fetchone() == before
+
+
 def test_consent_is_separate_owner_only_and_registration_refresh(database_url):
     dsn = database_url
     clock(dsn, "2026-10-22 08:55+09")

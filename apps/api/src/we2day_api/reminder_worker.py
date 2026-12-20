@@ -2,16 +2,16 @@
 
 import argparse
 import json
+import os
 import re
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date
 from uuid import UUID
 
 import psycopg
 from cryptography.hazmat.primitives.asymmetric import ec
 from psycopg.conninfo import conninfo_to_dict
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from we2day_api.push_common import (
     RestrictedSession,
@@ -21,13 +21,35 @@ from we2day_api.push_common import (
 )
 
 
-class WorkerSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="WE2DAY_", extra="ignore", env_ignore_empty=True)
+@dataclass(frozen=True, slots=True)
+class WorkerSettings:
+    """The one-shot job only needs five environment values and no HTTP settings."""
+
     reminder_worker_enabled: bool = False
-    reminder_database_url: str = Field(default="", repr=False)
+    reminder_database_url: str = field(default="", repr=False)
     push_enabled: bool = False
-    push_private_key: str | None = Field(default=None, repr=False)
-    push_subject: str | None = Field(default=None, repr=False)
+    push_private_key: str | None = field(default=None, repr=False)
+    push_subject: str | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_environment(cls):
+        env = {k.upper(): v for k, v in os.environ.items() if v and k.upper().startswith("WE2DAY_")}
+
+        def flag(key):
+            value = env.get(key, "false").lower()
+            if value in {"1", "on", "t", "true", "y", "yes"}:
+                return True
+            if value in {"0", "off", "f", "false", "n", "no"}:
+                return False
+            raise ValueError("invalid_worker_flag")
+
+        return cls(
+            reminder_worker_enabled=flag("WE2DAY_REMINDER_WORKER_ENABLED"),
+            reminder_database_url=env.get("WE2DAY_REMINDER_DATABASE_URL", ""),
+            push_enabled=flag("WE2DAY_PUSH_ENABLED"),
+            push_private_key=env.get("WE2DAY_PUSH_PRIVATE_KEY"),
+            push_subject=env.get("WE2DAY_PUSH_SUBJECT"),
+        )
 
 
 # PUBLIC privileges also apply to NOINHERIT roles. Never repair global ACLs automatically.
@@ -87,8 +109,10 @@ def connect(settings: WorkerSettings):
 def query(connection, sql, args=()):
     # Each transaction carries its own limits, including transaction-pooler use.
     with connection.transaction():
-        connection.execute("set local statement_timeout='10s'")
-        connection.execute("set local lock_timeout='2s'")
+        connection.execute(
+            "select pg_catalog.set_config('statement_timeout','10s',true),"
+            " pg_catalog.set_config('lock_timeout','2s',true)"
+        )
         return connection.execute(sql, args).fetchone()[0]
 
 
@@ -183,7 +207,7 @@ def main():
     args = parser.parse_args()
     stage = "configuration"
     try:
-        settings = WorkerSettings()
+        settings = WorkerSettings.from_environment()
         config = push_configuration(settings)
         if not config or (not args.check and not settings.reminder_worker_enabled):
             raise ValueError("worker_disabled_or_unconfigured")
