@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from we2day_api.ai_runtime import Budget, RunStats, bounded_response, with_disconnect
-from we2day_api.ai_tool_runtime import execute_batch
+from we2day_api.ai_tool_runtime import ToolIO, execute_batch
 from we2day_api.ai_tools import ToolSession
 from we2day_api.places import SearchResults
 from we2day_api.upstream import BorrowedAsyncTransport
@@ -114,6 +114,69 @@ def test_disconnect_cancels_work_without_followup_and_watcher_always_finishes():
         assert value == "ok"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_equivalent_place_requests_share_the_completed_reply_not_a_pending_empty_list(failed):
+    class IO:
+        count = 0
+
+        async def perform(self, action):
+            self.count += 1
+            assert action == ("places", "성수동 카페")
+            if failed:
+                raise HTTPException(503, "unavailable")
+            return SearchResults(
+                items=[{"title": "작은 카페", "address": "서울 성수동", "category": "카페"}]
+            )
+
+    session = ToolSession(SimpleNamespace(), None, [], [])
+    session.policy.scope.area = "성수동"
+    calls = [
+        {"function": {"name": "search_places", "arguments": json.dumps(args)}}
+        for args in ({"query": "카페"}, {"query": "성수동 카페", "kind": "cafe"})
+    ]
+    io = IO()
+    a, b = asyncio.run(execute_batch(session, calls, io))
+    assert io.count == 1
+    if failed:
+        assert a["error"] == b["error"] == "tool_unavailable"
+    else:
+        assert a["items"] == b["items"] and a["items"][0]["ref"] == "p1"
+
+
+def test_shared_provider_reads_are_turn_local_and_use_distinct_query_keys(monkeypatch):
+    calls = []
+
+    async def read(self, action):
+        calls.append(action)
+        await asyncio.sleep(0)
+        return SearchResults(items=[{"title": "카페", "address": action[1]}])
+
+    monkeypatch.setattr(ToolIO, "_perform", read)
+
+    async def run():
+        key, other = ("places", "종로 카페"), ("places", "성동 카페")
+        stats = RunStats("test")
+        io = ToolIO(None, None, None, Budget(), stats)
+        first, same, different = await asyncio.gather(
+            io.perform(key), io.perform(key), io.perform(other)
+        )
+        assert first == same == await io.perform(key) and first != different
+        assert stats.counts["search_calls"] == stats.counts["search_successes"] == 2
+        await ToolIO(None, None, None, Budget(), RunStats("test")).perform(key)
+        assert calls == [key, other, key]
+
+    asyncio.run(run())
+
+
+def test_confirmed_matches_precede_related_candidates_even_without_anchor_coordinates():
+    session = ToolSession(SimpleNamespace(), None, [], [])
+    first = session.add("후보 A", "가상로 1", "naver")
+    first.match = "related"
+    second = session.add("후보 B", "가상로 2", "naver")
+    third = session.add("후보 C", "가상로 3", "naver")
+    assert session.ordered([first, second, third]) == [second, third, first]
 
 
 def test_parallel_reads_are_bounded_deduplicated_and_commit_refs_in_order():

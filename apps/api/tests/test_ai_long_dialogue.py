@@ -354,6 +354,29 @@ def test_compound_conditions_update_all_fields_without_touching_activities(monke
     asyncio.run(run())
 
 
+def test_repeated_compound_edits_and_searches_keep_the_last_constraints(monkeypatch):
+    async def run():
+        c = Conversation(monkeypatch)
+        for i in range(10):
+            region = ["성수동", "중랑구"][i % 2]
+            transport = ["도보", "자동차", "대중교통"][i % 3]
+            date = f"2030-02-{i + 1:02}"
+            await c.send(f"날짜는 {date}로 바꾸고 예산은 {i + 1}만원, 지역은 {region}으로 바꿔줘")
+            await c.send(f"이동수단은 {transport}로 바꿔줘")
+            previous = len(c.queries)
+            response = await c.send("근처 카페 찾아줘")
+            assert len(c.queries) > previous and c.queries[-1].startswith(region)
+            for state in (response.context, response.context.intake.data):
+                assert state.region == region
+                assert state.transport == transport
+                assert state.date == date and state.budget == (i + 1) * 10000
+            assert c.store.proposal["activities"] == PLAN["activities"]
+            assert c.store.proposal["budget"] == (i + 1) * 10000
+            assert c.store.proposal["date"] == date and c.store.proposal["transport"] == transport
+
+    asyncio.run(run())
+
+
 def test_pending_multiple_fields_survive_help_and_cancel_without_partial_commit(monkeypatch):
     async def run():
         c = Conversation(monkeypatch)

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 from we2day_api.ai_metrics import percentile
@@ -29,6 +30,9 @@ def compare(before, after, *, min_input_reduction=None):
         for key in (
             "model_calls",
             "tool_calls",
+            "search_calls",
+            "search_errors",
+            "search_successes",
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
@@ -43,6 +47,8 @@ def compare(before, after, *, min_input_reduction=None):
                 "passed": passed,
                 "cases": len(report["cases"]),
                 "turns": len(turns),
+                "failed_turns": sum(bool(t["failures"]) for t in turns),
+                "timed_turns": len(elapsed),
                 "counts": counts,
                 "p50_ms": percentile(elapsed, 0.5),
                 "p95_ms": percentile(elapsed, 0.95),
@@ -90,20 +96,38 @@ def compare(before, after, *, min_input_reduction=None):
     ]
     total_before, total_after = (sum(v[i] for v in measured) for i in [0, 1])
     reduction = round((1 - total_after / total_before) * 100, 2) if total_before else None
+
+    # The runtime always emits model_calls. Other counters are sparse by design.
+    def no_increase(key):
+        for a, b in pairs:
+            previous, current = (turn.get("counts", {}).get(key, 0) for turn in (a, b))
+            if (
+                type(previous) is not int
+                or type(current) is not int
+                or not 0 <= current <= previous
+            ):
+                return False
+        return bool(pairs)
+
+    complete = bool(pairs) and all(
+        "model_calls" in t.get("counts", {})
+        and type(t.get("ms")) in (int, float)
+        and math.isfinite(t["ms"])
+        and t["ms"] >= 0
+        for pair in pairs
+        for t in pair
+    )
     efficiency = {
         "paired_successful_model_turns": len(eligible),
         "measured_usage_pairs": len(measured),
         "input_tokens_before": total_before if measured else None,
         "input_tokens_after": total_after if measured else None,
         "input_reduction_percent": reduction,
-        "no_model_call_increase": all(
-            b.get("counts", {}).get("model_calls", 0) <= a.get("counts", {}).get("model_calls", 0)
-            for a, b in pairs
-        ),
-        "no_tool_call_increase": all(
-            b.get("counts", {}).get("tool_calls", 0) <= a.get("counts", {}).get("tool_calls", 0)
-            for a, b in pairs
-        ),
+        "complete_measurements": complete,
+        "no_model_call_increase": complete and no_increase("model_calls"),
+        "no_tool_call_increase": complete and no_increase("tool_calls"),
+        "no_search_increase": complete and no_increase("search_calls"),
+        "no_search_error_increase": complete and no_increase("search_errors"),
     }
     if min_input_reduction is not None:
         if not 0 <= min_input_reduction <= 100:
@@ -115,6 +139,8 @@ def compare(before, after, *, min_input_reduction=None):
             and reduction >= min_input_reduction
             and efficiency["no_model_call_increase"]
             and efficiency["no_tool_call_increase"]
+            and efficiency["no_search_increase"]
+            and efficiency["no_search_error_increase"]
         )
     return {"passed": ok, "before": values[0], "after": values[1], "efficiency": efficiency}
 

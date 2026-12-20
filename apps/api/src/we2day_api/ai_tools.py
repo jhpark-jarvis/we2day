@@ -372,6 +372,7 @@ class ToolSession:
         self.ambiguous_coordinates: set[str] = set()
         self.reports: list[dict] = []
         self.searches: dict[str, list[dict]] = {}
+        self.pending_searches: dict[str, dict] = {}
         self.search_reports: dict[str, dict] = {}
         self.search_failures: set[str] = set()
         self.weather: list[WeatherSummary] = []
@@ -436,6 +437,8 @@ class ToolSession:
         return candidate
 
     def ordered(self, candidates):
+        # Keep provider order within a tier even when distance is ambiguous.
+        candidates = sorted(candidates, key=lambda c: c.match == "related")
         anchors = [
             c for c in self.candidates.values() if self.selected_usage.get(c.ref) == "anchor"
         ]
@@ -447,7 +450,7 @@ class ToolSession:
             or anchors[0].ref not in self.coordinates
             or anchors[0].ref in self.ambiguous_coordinates
         ):
-            return list(candidates)
+            return candidates
         origin = self.coordinates[anchors[0].ref]
         if any(
             c.title == anchors[0].title
@@ -456,7 +459,7 @@ class ToolSession:
             and straight_line_m(origin, self.coordinates[c.ref]) > 25
             for c in self.candidates.values()
         ):
-            return list(candidates)
+            return candidates
         # Direct evidence always precedes unverified suggestions; unknown distances
         # retain provider order after known distances within the same evidence tier.
         return sorted(
@@ -718,11 +721,16 @@ class ToolSession:
                 if query in self.searches:
                     if query in self.search_failures:
                         return {"error": "tool_unavailable"}
+                    # Different model arguments can converge after applying the user's
+                    # area and category. The batch serializes replies only after I/O.
+                    if query in self.pending_searches:
+                        return self.pending_searches[query]
                     return {"items": self.searches[query]}
                 if len(self.searches) >= 4:
                     self.resolution = "budget_exhausted"
                     return {"error": "search_budget_exhausted"}
                 self.searches[query] = []
+                reply = self.pending_searches[query] = {"error": "tool_unavailable"}
                 results = yield ("places", args.query)
                 items = []
                 for item in results.items:
@@ -752,10 +760,12 @@ class ToolSession:
                 report = {"name": name, "status": "ok", "count": len(items)}
                 self.reports.append(report)
                 self.search_reports[query] = report
-                return {
-                    "items": items,
-                    "notice": "관련 이름/업종/지역으로 거른 후보. 영업/시간·이동시간 미확인.",
-                }
+                reply.clear()
+                reply.update(
+                    items=items,
+                    notice="관련 이름/업종/지역으로 거른 후보. 영업/시간·이동시간 미확인.",
+                )
+                return self.pending_searches.pop(query)
             if name == "lookup_selected_places":
                 EmptyArguments.model_validate(arguments)
                 if self.selected_result is not None:

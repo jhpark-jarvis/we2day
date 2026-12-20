@@ -17,8 +17,19 @@ class ToolIO:
         self.settings, self.client, self.store = settings, client, store
         self.budget, self.stats = budget, stats
         self.slots = asyncio.Semaphore(2)
+        self.place_reads = {}
 
     async def perform(self, action):
+        if action[0] != "places":
+            return await self._measured(action)
+        # One ToolIO per user turn. Share only provider evidence, not eligibility
+        # decisions, candidate IDs or data belonging to a previous turn.
+        query = action[1]
+        if query not in self.place_reads:
+            self.place_reads[query] = asyncio.create_task(self._measured(action))
+        return await self.place_reads[query]
+
+    async def _measured(self, action):
         search = action[0] == "places"
         self.stats.stage("search" if search else "tools")
         if search:
