@@ -1616,12 +1616,38 @@ def test_typed_clock_edit_preserves_all_other_fields(monkeypatch, text, index, t
         "첫 번째 시간만 18:00으로 바꿔줘?",
         "세 번째 시간만 14:00으로 바꿔줘",
         "마지막 시간만 오후 13시로 바꿔줘",
+        "첫 번째는 13:00, 마지막은 5시로 변경해줘",
+        "첫 번째는 13:00, 첫째는 15:00으로 바꿔줘",
+        "두 번째는 13:00, 마지막은 15:00으로 바꿔줘",
+        "첫 번째는 13:00, 두 번째는 바꾸지 말고 마지막은 16:00으로 바꿔줘",
+        "첫 번째는 13:00, 예산은 3만원으로 바꿔줘",
+        "1번은 13:00, 3번은 18:00으로 바꿔줘",
+        "1번은 13:00, 2번은 18:00으로 바꿔줘?",
+        "1번은 13:00, 2번은 18:00으로 바꿔줘. 그리고 카페는 빼줘",
     ],
 )
 def test_ambiguous_clocks_and_more_changes_require_full_extraction(text):
     from we2day_api.ai_turn_routing import activity_clock_edit
 
     assert activity_clock_edit(text, PlanContent.model_validate(PROPOSAL)) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "첫 번째는 13:10, 두 번째는 16:15로 바꿔줘",
+        "마지막 시간은 오후 4시 15분 그리고 첫째는 13:10으로 변경해줘",
+        "1번은 13:10，2번은 16:15로 바꿔줘. 다른 조건은 그대로.",
+    ],
+)
+def test_multiple_times_one_classification_preserves_every_other_field(monkeypatch, text):
+    flow = EngineFlow(monkeypatch, BASE, PROPOSAL)
+    result = asyncio.run(flow.turn(text, decision(operation="edit")))
+    expected = PlanContent.model_validate(PROPOSAL)
+    expected.activities[0].time = "13:10"
+    expected.activities[1].time = "16:15"
+    assert result.plan == expected and len(flow.models) == 1
+    assert result.context.requirements == BASE["requirements"]
 
 
 @pytest.mark.parametrize(
@@ -3112,7 +3138,7 @@ def test_followup_edit_preserves_separate_goals_and_tracks_derived_titles(monkey
     assert followup.plan is None
 
 
-@pytest.mark.parametrize("steps", [2, 4, 7])
+@pytest.mark.parametrize("steps", [2, 4, 7, 10])
 @pytest.mark.parametrize("tracking", [True, False])
 def test_alternating_edits_survive_history_window(monkeypatch, steps, tracking):
     extra = [

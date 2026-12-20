@@ -237,29 +237,45 @@ def region_goals(text, region):
 
 
 def activity_clock_edit(text, proposal):
-    """Resolve one unambiguous clock value only after a typed edit decision."""
+    """Bind fully specified ordinal/time pairs only after the model selects edit."""
     if not proposal:
         return None
-    match = re.fullmatch(
-        r"(?P<ordinal>(?:첫|두|세|네|\d+)\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막)"
-        r"\s*(?:활동|일정|장소)?\s*(?:시작\s*)?(?:시간|시각)(?:만|을|은)?\s*"
-        r"(?P<clock>\d{1,2}:\d{2}|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?)"
-        r"\s*(?:으?로)?\s*(?:바꿔|변경해|설정해|수정해|옮겨)\s*줘(?:요)?[.!, ]*"
-        r"(?:(?:다른|나머지)\s*(?:조건|내용|일정)은?\s*그대로[.! ]*)?",
+    # The whole utterance must describe time assignments. Additional constraints,
+    # questions and negation still require the full, validated argument path.
+    clauses, matched = re.subn(
+        r"(?:으?로)?\s*(?:바꿔|변경해|설정해|수정해|옮겨)\s*줘(?:요)?[.!, ]*"
+        r"(?:(?:다른|나머지)\s*(?:조건|내용|일정)은?\s*그대로[.! ]*)?$",
+        "",
         text.strip(),
     )
-    if not match:
+    if not matched:
         return None
-    indices, invalid = targets(match["ordinal"], len(proposal.activities))
-    clock, question = clock_value(match["clock"])
-    if invalid or len(indices) != 1 or not clock or question:
+    parts = re.split(r"[,，]|\s+그리고\s+", clauses)
+    if len(parts) > len(proposal.activities):
         return None
+    edits = {}
+    for part in parts:
+        match = re.fullmatch(
+            r"(?P<ordinal>(?:첫|두|세|네|\d{1,2})\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막)"
+            r"\s*(?:활동|일정|장소)?\s*(?:(?:시작\s*)?(?:시간|시각)(?:만|을|은)?|은|는)\s*"
+            r"(?P<clock>\d{1,2}:\d{2}|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?)",
+            part.strip(),
+        )
+        if not match:
+            return None
+        indices, invalid = targets(match["ordinal"], len(proposal.activities))
+        clock, question = clock_value(match["clock"])
+        if invalid or len(indices) != 1 or not clock or question or indices[0] in edits:
+            return None
+        edits[indices[0]] = clock
     return TurnPlan.model_validate(
         {
             "act": "request",
             "operation": "edit",
             "pending": "resolve",
-            "activity_edits": [{"ref": f"activity_{indices[0] + 1}", "time": clock}],
+            "activity_edits": [
+                {"ref": f"activity_{index + 1}", "time": time} for index, time in edits.items()
+            ],
         }
     )
 
@@ -272,7 +288,7 @@ def ready_route(route, body, context, today, proposal=None):
         return TurnPlan(act="information", operation="answer", answer=route.kind)
     if route.kind == "cancel":
         return TurnPlan(act="request", operation="cancel", pending="resolve")
-    if route.kind == "edit":
+    if route.kind == "edit" and not (body.selected_places or body.chosen_places or body.brief):
         return activity_clock_edit(latest, proposal)
     if route.kind == "date":
         parsed, question = date_value(latest, today)
