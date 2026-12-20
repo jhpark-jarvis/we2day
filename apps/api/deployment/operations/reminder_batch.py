@@ -17,24 +17,51 @@ RUNTIME = Path("/run/we2day-reminders")
 FILES = (".env", "compose.yaml", "worker.env", "supabase-ca.crt")
 
 
-def inspect_worker():
-    """Inspect the fixed local service. Discard configuration including secrets."""
-    conn = http.client.HTTPConnection("localhost", timeout=3)
+def engine_request(method, path, timeout):
+    """One bounded local engine request. Never retry a possible start."""
+    conn = http.client.HTTPConnection("localhost", timeout=timeout)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(3)
+            sock.settimeout(timeout)
             sock.connect("/var/run/docker.sock")
             conn.sock = sock
-            conn.request("GET", f"/containers/{NAME}/json", headers={"Connection": "close"})
+            conn.request(method, path, headers={"Connection": "close"})
             with conn.getresponse() as response:
-                if response.status == 404:
-                    return None
-                if response.status != 200:
-                    raise RuntimeError("engine")
-                data = json.loads(response.read(512 * 1024))
+                return response.status, response.read(512 * 1024)
     finally:
         conn.close()
-    return checked(data)
+
+
+def inspect_worker():
+    """Inspect the fixed local service. Discard configuration including secrets."""
+    status, body = engine_request("GET", f"/containers/{NAME}/json", 3)
+    if status == 404:
+        return None
+    if status != 200:
+        raise RuntimeError("engine")
+    return checked(json.loads(body))
+
+
+def run_worker(worker_id, timeout, report):
+    # Use the inspected immutable ID for both calls. The final inspect also
+    # checks the start timestamp, so an old exit code cannot mean success.
+    if not re.fullmatch("[a-f0-9]{64}", worker_id):
+        raise ValueError("worker ID")
+    start = time.monotonic()
+    path = f"/containers/{worker_id}"
+    status, _ = engine_request("POST", path + "/start", timeout)
+    report["start_ms"] = round(1000 * (time.monotonic() - start))
+    if status != 204:
+        raise RuntimeError("start")
+    report["stage"] = "wait"
+    remaining = timeout - (time.monotonic() - start)
+    if remaining <= 0:
+        raise TimeoutError
+    status, body = engine_request("POST", path + "/wait?condition=not-running", remaining)
+    result = json.loads(body) if status == 200 else {}
+    code = result.get("StatusCode")
+    if type(code) is not int or code != 0 or result.get("Error"):
+        raise RuntimeError("worker exit")
 
 
 def checked(data):
@@ -115,7 +142,7 @@ def execute(prepare, report):
         report["stage"] = "start"
         if files != revision():
             raise RuntimeError("input changed")
-        docker("start", "--attach", worker[0], timeout=76 if not report["reuse"] else 100)
+        run_worker(worker[0], 76 if not report["reuse"] else 100, report)
         report["stage"] = "finish"
         finished = inspect_worker()
         if not finished or finished[:3] != (worker[0], "exited", 0) or finished[3] == worker[3]:
@@ -179,8 +206,22 @@ def main(prepare=False):
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             execute(prepare, report)
-    except Exception:
-        print(json.dumps({"failed": report["stage"]}), flush=True)
+    except Exception as exc:
+        # Never log process arguments, error bodies or credentials.
+        reason = "validation"
+        if isinstance(exc, BlockingIOError) and report["stage"] == "lock":
+            reason = "busy"
+        elif isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+            reason = "timeout"
+        elif isinstance(exc, subprocess.CalledProcessError):
+            reason = "compose"
+        elif isinstance(exc, (OSError, http.client.HTTPException)):
+            reason = "connection"
+        report["reason"] = reason
+        print(
+            json.dumps({"failed": report["stage"], "reason": reason, "prepare": prepare}),
+            flush=True,
+        )
         return 1
     finally:
         if not prepare and report["stage"] != "lock":

@@ -27,6 +27,9 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(batch, "RUNTIME", tmp_path)
     monkeypatch.setattr(batch, "inspect_worker", Mock())
     monkeypatch.setattr(batch, "docker", Mock())
+    monkeypatch.setattr(
+        batch, "engine_request", Mock(side_effect=[(204, b""), (200, b'{"StatusCode":0}')])
+    )
     monkeypatch.setitem(sys.modules, "fcntl", Mock(LOCK_EX=2, LOCK_NB=4))
     monkeypatch.setattr(batch, "sample", Mock(side_effect=OSError("private_value")))
     return tmp_path
@@ -38,12 +41,15 @@ def test_prepare_reuse_and_rotation(setup, capsys):
     assert batch.docker.call_count == 1
     assert "create" in batch.docker.call_args.args
     assert batch.main() == 0
-    assert batch.docker.call_args.args == ("start", "--attach", ID)
-    assert batch.docker.call_count == 2
+    assert batch.docker.call_count == 1
+    start, wait = batch.engine_request.call_args_list
+    assert start.args == ("POST", f"/containers/{ID}/start", 100)
+    assert wait.args[:2] == ("POST", f"/containers/{ID}/wait?condition=not-running")
+    assert 0 < wait.args[2] <= 100
     Path("worker.env").write_text("different_key")
     assert batch.main(prepare=True) == 0
     assert "create" in batch.docker.call_args.args
-    assert batch.docker.call_count == 3
+    assert batch.docker.call_count == 2
     assert "private_value" not in capsys.readouterr().out
     assert "private_value" not in Path("worker.json").read_text()
 
@@ -63,10 +69,47 @@ def test_unverified_delivery_has_no_retry(setup, end, capsys):
     batch.write(Path("worker.json"), [ID, batch.revision()])
     batch.inspect_worker.side_effect = [CREATED, end]
     if end == EXITED:
-        batch.docker.side_effect = TimeoutExpired("private_value", 100)
+        batch.engine_request.side_effect = TimeoutError("private_value")
     assert batch.main() == 1
-    assert batch.docker.call_count == 1
+    batch.docker.assert_not_called()
+    assert batch.engine_request.call_count == (1 if end == EXITED else 2)
     assert "private_value" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [(304, b"")],
+        [(500, b"private_value")],
+        [(204, b""), TimeoutError("private_value")],
+        [(204, b""), (404, b"private_value")],
+        [(204, b""), (200, b'{"StatusCode":false}')],
+        [(204, b""), (200, b'{"StatusCode":1}')],
+        [(204, b""), (200, b'{"StatusCode":0,"Error":{"Message":"private_value"}}')],
+    ],
+)
+def test_uncertain_engine_response_never_restarts(setup, capsys, responses):
+    batch.write(Path("worker.json"), [ID, batch.revision()])
+    batch.inspect_worker.return_value = CREATED
+    batch.engine_request.side_effect = responses
+    assert batch.main() == 1
+    assert batch.engine_request.call_count == len(responses)
+    batch.docker.assert_not_called()
+    log = capsys.readouterr().out
+    assert "private_value" not in log
+    assert json.loads(log)["failed"] == ("start" if len(responses) == 1 else "wait")
+
+
+def test_prepare_diagnostics_exclude_detail(setup, capsys):
+    batch.inspect_worker.return_value = None
+    batch.docker.side_effect = TimeoutExpired("private_value", 28)
+    assert batch.main(prepare=True) == 1
+    assert json.loads(capsys.readouterr().out) == {
+        "failed": "create",
+        "reason": "timeout",
+        "prepare": True,
+    }
+    batch.engine_request.assert_not_called()
 
 
 def test_configuration_change_during_create(setup):
