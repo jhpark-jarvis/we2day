@@ -91,11 +91,21 @@ const earlySelection = `(() => {
   }
   grid.addEventListener("click", select);
   grid.endEarlySelection = () => grid.removeEventListener("click", select);
+  // WebKit can defer hydration until after the home response. Start only the
+  // current grid's authenticated read here. React alone renders the result.
+  const month = grid.querySelector("button[data-date]")?.dataset.date.slice(0, 7);
+  if (month && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(month) && AbortSignal.timeout) {
+    const request = fetch("/api/meetings?month=" + month, {
+      cache: "no-store", signal: AbortSignal.timeout(15000)
+    }).catch(() => null);
+    grid.meetingRead = { month, request };
+  }
 })();`;
 
 type CalendarGrid = HTMLDivElement & {
   earlyDate?: string;
   endEarlySelection?: () => void;
+  meetingRead?: { month: string; request: Promise<Response | null> };
 };
 
 const examples = [
@@ -364,15 +374,24 @@ export function CalendarWorkspace({
   useEffect(() => {
     void refresh;
     void meetingRetry;
+    const grid = calendarElement.current;
+    const early = grid?.meetingRead;
+    if (grid) delete grid.meetingRead;
     if (!readMeetings) return;
     const controller = new AbortController();
     setMeetingLoading(true);
     setMeetingNotice("");
-    fetch(`/api/meetings?month=${monthKey}`, {
-      cache: "no-store",
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-    })
+    const request =
+      early?.month === monthKey && !refresh && !meetingRetry
+        ? early.request
+        : fetch(`/api/meetings?month=${monthKey}`, {
+            cache: "no-store",
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+          });
+    request
       .then(async (response) => {
+        if (controller.signal.aborted) return;
+        if (!response) throw new Error("만난 날을 불러오지 못했어요.");
         const body = await response.json();
         if (!response.ok || !Array.isArray(body)) throw new Error("만난 날을 불러오지 못했어요.");
         if (!controller.signal.aborted) {

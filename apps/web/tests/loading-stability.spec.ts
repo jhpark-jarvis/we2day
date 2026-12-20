@@ -49,7 +49,26 @@ test("calendar month changes show a spinner without a top bar", async ({ page })
   await open(page, "/couple");
   await page.getByRole("button", { name: "새 공간 만들기", exact: true }).click();
   await expect(page.getByRole("button", { name: "초대 코드 만들기", exact: true })).toBeVisible();
-  await open(page, "/");
+  const scripts = await pause(page, "**/_next/static/**/*.js*");
+  const reads: string[] = [];
+  const capture = (request: import("@playwright/test").Request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/meetings") reads.push(url.search);
+  };
+  page.on("request", capture);
+  try {
+    await page.goto("/?date=2026-10-24", { waitUntil: "commit" });
+    await scripts.started;
+    await expect.poll(() => reads).toEqual(["?month=2026-10"]);
+    await expect(page.getByRole("button", { name: "만남 기록", exact: true })).toHaveCount(0);
+  } finally {
+    scripts.release();
+  }
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByRole("button", { name: "만남 기록", exact: true })).toBeVisible();
+  expect(reads).toEqual(["?month=2026-10"]);
+  page.off("request", capture);
+  await scripts.remove();
   const appointments = await pause(page, "**/api/appointments?*");
   const meetings = await pause(page, "**/api/meetings?*");
   try {
