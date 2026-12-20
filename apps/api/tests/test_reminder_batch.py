@@ -64,6 +64,44 @@ def test_lock_busy_or_engine_unknown_never_starts(setup):
     batch.docker.assert_not_called()
 
 
+def test_only_initial_inspection_has_cold_start_allowance(setup):
+    batch.inspect_worker.side_effect = [None, CREATED, EXITED]
+    assert batch.main() == 0
+    initial, created, finished = batch.inspect_worker.call_args_list
+    assert initial.kwargs == {"timeout": 7}
+    assert not created.kwargs and not finished.kwargs
+    assert batch.engine_request.call_count == 2
+
+
+def test_inputs_rotating_during_inspection_do_not_launch(setup, monkeypatch):
+    revision = batch.revision()
+    batch.write(Path("worker.json"), [ID, revision])
+    batch.inspect_worker.return_value = CREATED
+    monkeypatch.setattr(batch, "revision", Mock(side_effect=[revision, []]))
+    report = {"reuse": False}
+    with pytest.raises(RuntimeError, match="input changed"):
+        batch.execute(False, report)
+    assert report["stage"] == "inputs"
+    batch.engine_request.assert_not_called()
+
+
+@pytest.mark.parametrize("elapsed", [22, 37, 113])
+def test_initial_delay_consumes_the_existing_run_budget(setup, monkeypatch, elapsed):
+    batch.write(Path("worker.json"), [ID, batch.revision()])
+    batch.inspect_worker.side_effect = [CREATED, EXITED]
+    run = Mock()
+    monkeypatch.setattr(batch, "run_worker", run)
+    monkeypatch.setattr(batch, "time", Mock(monotonic=Mock(side_effect=[0, elapsed])))
+    report = {"reuse": False}
+    if 112 - elapsed < 76:
+        with pytest.raises(TimeoutError):
+            batch.execute(False, report)
+        run.assert_not_called()
+    else:
+        batch.execute(False, report)
+        run.assert_called_once_with(ID, 112 - elapsed, report)
+
+
 @pytest.mark.parametrize("end", [None, CREATED, (ID, "exited", 1, "now"), EXITED])
 def test_unverified_delivery_has_no_retry(setup, end, capsys):
     batch.write(Path("worker.json"), [ID, batch.revision()])

@@ -32,9 +32,9 @@ def engine_request(method, path, timeout):
         conn.close()
 
 
-def inspect_worker():
+def inspect_worker(timeout=3):
     """Inspect the fixed local service. Discard configuration including secrets."""
-    status, body = engine_request("GET", f"/containers/{NAME}/json", 3)
+    status, body = engine_request("GET", f"/containers/{NAME}/json", timeout)
     if status == 404:
         return None
     if status != 200:
@@ -113,9 +113,11 @@ def docker(*args, timeout):
 
 
 def execute(prepare, report):
+    started = time.monotonic()
     report["stage"] = "inspect"
     files = revision()
-    worker = inspect_worker()
+    # Allow a cold engine to page in on the first read. Keep later checks short.
+    worker = inspect_worker(timeout=7)
     stamp = STATE / "worker.json"
     existing = json.loads(stamp.read_text()) if stamp.is_file() else None
     if not worker or existing != [worker[0], files]:
@@ -139,10 +141,15 @@ def execute(prepare, report):
     else:
         report["reuse"] = True
     if not prepare:
-        report["stage"] = "start"
+        report["stage"] = "inputs"
         if files != revision():
             raise RuntimeError("input changed")
-        run_worker(worker[0], 76 if not report["reuse"] else 100, report)
+        # Reserve time for the final inspection and status write before systemd's 120s limit.
+        remaining = 112 - (time.monotonic() - started)
+        if remaining < 76:
+            raise TimeoutError
+        report["stage"] = "start"
+        run_worker(worker[0], min(remaining, 100 if report["reuse"] else 76), report)
         report["stage"] = "finish"
         finished = inspect_worker()
         if not finished or finished[:3] != (worker[0], "exited", 0) or finished[3] == worker[3]:
