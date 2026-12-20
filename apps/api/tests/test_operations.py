@@ -83,3 +83,66 @@ def test_report_rejects_link(tmp_path):
     with pytest.raises(ValueError):
         monitor.write_report(tmp_path / "link", {})
     assert source.read_text() == "keep"
+
+
+def test_performance_window_ignores_stale_invalid_and_future_samples(tmp_path):
+    now = datetime.now(UTC)
+    for index, age in enumerate([10, 70, 130, 3600, -1, 45]):
+        row = {
+            "stage": "done" if index else "failed",
+            "ts": now.timestamp() - age,
+            "duration_ms": (index + 1) * 1000,
+            "interval": {"steal_pct": index * 2, "iowait_pct": 3},
+            "reason": "private",
+        }
+        if index == 5:
+            row["interval"] = None
+        (tmp_path / f"minute-{index:02d}.json").write_text(json.dumps(row))
+    (tmp_path / "minute-06.json").write_text("{")
+    assert monitor.minute_metrics(now, tmp_path) == {
+        "samples": 3,
+        "failed": 1,
+        "latest_age_s": 10,
+        "median_ms": 2000,
+        "p95_ms": 3000,
+        "steal_median_pct": 2,
+        "iowait_median_pct": 3,
+    }
+    assert monitor.minute_metrics(now + timedelta(hours=2), tmp_path) == {"samples": 0}
+
+
+def test_memory_counters_optional_and_numeric_only(tmp_path):
+    identity = "a" * 64
+    assert monitor.memory_metrics(identity, tmp_path) == {}
+    assert monitor.memory_metrics("../", tmp_path) == {}
+    group = tmp_path / f"docker-{identity}.scope"
+    group.mkdir()
+    (group / "memory.current").write_text(str(5 << 20))
+    (group / "memory.swap.current").write_text(str(2 << 20))
+    (group / "memory.stat").write_text("anon 3145728\nfile 1048576\n")
+    (group / "memory.events").write_text("max 12\noom_kill 0\n")
+    assert monitor.memory_metrics(identity, tmp_path) == {
+        "current_mib": 5,
+        "swap_mib": 2,
+        "anonymous_mib": 3,
+        "file_mib": 1,
+        "limit_hits": 12,
+        "oom_kills": 0,
+    }
+
+
+def test_single_inspect_retains_partial_results_without_exposing_environment(monkeypatch):
+    calls = []
+
+    def partial(*args):
+        calls.append(args)
+        raise monitor.subprocess.CalledProcessError(
+            1, args, output="/web id true false healthy\n/api id true true healthy\n"
+        )
+
+    monkeypatch.setattr(monitor, "command", partial)
+    assert monitor.container_states(["web", "api", "missing"]) == {
+        "web": (True, {}),
+        "api": (False, {}),
+    }
+    assert len(calls) == 1 and "--format" in calls[0] and "Env" not in str(calls)

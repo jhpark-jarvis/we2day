@@ -2,13 +2,17 @@
 
 import argparse
 import json
+import math
 import os
+import re
 import shutil
 import socket
 import ssl
 import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
@@ -69,6 +73,93 @@ def ai_usage(timeout=15):
             process.wait(timeout=2)
 
 
+def minute_metrics(now, directory=Path("/run/we2day-reminders")):
+    """Summarize the existing ring, never copy raw jobs or error details into status."""
+    rows = []
+    for minute in range(60):
+        path = directory / f"minute-{minute:02d}.json"
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
+                continue
+            item = json.loads(path.read_bytes())
+            age = now.timestamp() - item["ts"]
+            interval = item["interval"]
+            duration = item["duration_ms"]
+            steal, wait = interval["steal_pct"], interval["iowait_pct"]
+            if (
+                0 <= age < 3600
+                and 0 <= duration < 3600000
+                and 0 <= steal <= 100
+                and 0 <= wait <= 100
+            ):
+                rows.append((age, duration, steal, wait, item["stage"] == "done"))
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            continue
+    if not rows:
+        return {"samples": 0}
+    times = sorted(row[1] for row in rows)
+    return {
+        "samples": len(rows),
+        "latest_age_s": int(min(rows)[0]),
+        "failed": sum(not row[4] for row in rows),
+        "median_ms": median(times),
+        "p95_ms": times[math.ceil(len(rows) * 0.95) - 1],
+        "steal_median_pct": median(row[2] for row in rows),
+        "iowait_median_pct": median(row[3] for row in rows),
+    }
+
+
+def memory_metrics(identity, root=Path("/sys/fs/cgroup/system.slice")):
+    """Optional cgroup v2 counters for the sampled container instance."""
+    if not re.fullmatch("[0-9a-f]{64}", identity):
+        return {}
+    group = root / f"docker-{identity}.scope"
+    try:
+        stats = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+        events = dict(line.split() for line in (group / "memory.events").read_text().splitlines())
+        return {
+            "current_mib": int((group / "memory.current").read_text()) // 1048576,
+            "swap_mib": int((group / "memory.swap.current").read_text()) // 1048576,
+            "anonymous_mib": int(stats["anon"]) // 1048576,
+            "file_mib": int(stats["file"]) // 1048576,
+            "limit_hits": int(events["max"]),
+            "oom_kills": int(events["oom_kill"]),
+        }
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def container_states(names):
+    # Avoid materializing container environment variables and starting a CLI per service.
+    if not names:
+        return {}
+    try:
+        output = command(
+            "docker",
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            "{{.Name}} {{.Id}} {{.State.Running}} {{.State.OOMKilled}} "
+            "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            *names,
+        )
+    except subprocess.CalledProcessError as error:
+        # A missing container can still leave valid rows for other services.
+        output = error.output or ""
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return {}
+    states = {}
+    for row in output.splitlines():
+        fields = row.split()
+        if len(fields) == 5 and fields[0].lstrip("/") in names:
+            states[fields[0].lstrip("/")] = (
+                fields[2:] == ["true", "false", "healthy"],
+                memory_metrics(fields[1]),
+            )
+    return states
+
+
 def inspect(config, now=None):
     now = now or datetime.now(UTC)
     checks = {}
@@ -79,17 +170,9 @@ def inspect(config, now=None):
         except Exception:
             checks[name] = False
 
+    states = container_states(config["containers"])
     for container in config["containers"]:
-
-        def healthy(name=container):
-            value = json.loads(command("docker", "inspect", name))[0]
-            return (
-                value["State"]["Running"] is True
-                and value["State"].get("Health", {}).get("Status") == "healthy"
-                and not value["State"]["OOMKilled"]
-            )
-
-        check(container, healthy)
+        checks[container] = states.get(container, (False, {}))[0]
     for timer in config["timers"]:
         check(timer, lambda name=timer: command("systemctl", "is-active", name).strip() == "active")
     for service in config["services"]:
@@ -117,7 +200,9 @@ def inspect(config, now=None):
         return expires.replace(tzinfo=UTC) - now > timedelta(days=21)
 
     check("https_certificate", certificate)
+    started = time.monotonic()
     check("web_response", lambda: urlopen("http://127.0.0.1:3200/login", timeout=10).status == 200)
+    elapsed_ms = round((time.monotonic() - started) * 1000)
     # Files from the daily read-only audits; never include original paths or personal rows.
     for field in ["photo_audit", "integrity_audit"]:
 
@@ -138,6 +223,11 @@ def inspect(config, now=None):
         "status": "ok" if all(checks.values()) else "attention",
         "checks": checks,
         "disk_used_percent": round(usage.used / usage.total * 100, 1),
+        "performance": {
+            "web_probe_ms": elapsed_ms,
+            "memory": {name: data for name, (_, data) in states.items() if data},
+            "reminders": minute_metrics(now),
+        },
     }
     if "we2day-api-1" in config["containers"]:
         report["ai_usage"] = ai_usage()
