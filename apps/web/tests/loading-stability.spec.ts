@@ -194,6 +194,12 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
       await expect(dialog.getByRole("alert")).toBeVisible();
       await expect(meeting.locator("xpath=ancestor::*[@inert]")).toHaveCount(1);
       await page.unroute("**/api/meetings?*");
+      const unrelatedReads: string[] = [];
+      const watchAppointments = (request: import("@playwright/test").Request) => {
+        if (new URL(request.url()).pathname === "/api/appointments")
+          unrelatedReads.push(request.url());
+      };
+      page.on("request", watchAppointments);
       const meetingRetry = await pause(page, "**/api/meetings?*");
       try {
         await dialog.getByRole("button", { name: "다시 불러오기" }).click();
@@ -207,6 +213,8 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
       await expect(dialog.getByRole("alert")).toHaveCount(0);
       await expect(meeting.locator("xpath=ancestor::*[@inert]")).toHaveCount(0);
       await meetingRetry.remove();
+      page.off("request", watchAppointments);
+      expect(unrelatedReads).toHaveLength(0);
       await dialog.getByRole("button", { name: "만남 기록 닫기" }).click();
       await expect(page.getByRole("button", { name: "만남 기록", exact: true })).toBeFocused();
 
@@ -235,6 +243,18 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
       );
       await expect(page.locator(".loading-veil")).toHaveCount(0);
       await retry.remove();
+      await page.route("**/api/appointments?*", (route) => route.abort("failed"));
+      const reloadMonth = async () => {
+        await page.locator(".schedule-tools > summary").click();
+        await page.getByRole("button", { name: "일정 새로고침", exact: true }).click();
+      };
+      await reloadMonth();
+      const disconnected = page.getByRole("alert").filter({ hasText: "연결을 확인하고" });
+      await expect(disconnected).toBeVisible();
+      await page.unroute("**/api/appointments?*");
+      await reloadMonth();
+      await expect(disconnected).toHaveCount(0);
+      await expect(page.locator(".loading-veil")).toHaveCount(0);
     }
 
     const monthReads: string[] = [];
@@ -275,6 +295,21 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
     await expect(album.locator(".loading-results > .loading-veil")).toHaveCount(0);
     unchanged(await geometry(album), albumBox);
     await photos.remove();
+    if (width === 390) {
+      const refreshAlbum = async () => {
+        await album.getByLabel("사진 도구", { exact: true }).click();
+        await album.getByRole("button", { name: "사진 새로고침", exact: true }).click();
+      };
+      await page.route("**/api/photos?*", (route) =>
+        route.fulfill({ json: { items: [{ id: "wrong-date", date: "1999-01-01" }] } }),
+      );
+      await refreshAlbum();
+      await expect(album.getByRole("alert")).toContainText("목록을 새로고침");
+      await page.unroute("**/api/photos?*");
+      await refreshAlbum();
+      await expect(album.getByRole("alert")).toHaveCount(0);
+      await expect(album.locator(".shared-photo-carousel article")).toHaveCount(1);
+    }
 
     // Changing date may replace actual results, but failed reads must never expose the old album as editable.
     await page.route("**/api/photos?month=2025-01", (route) =>

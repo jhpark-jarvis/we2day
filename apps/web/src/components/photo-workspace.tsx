@@ -245,12 +245,21 @@ export function PhotoWorkspace({
         if (target && !trash) query.set("target", target);
         const response = await fetch(`/api/photos?${query}`, {
           cache: "no-store",
-          signal: controller.signal,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
         });
         const body: PhotoPage & { error?: string } = await response.json();
         if (controller.signal.aborted) return;
-        if (!response.ok || (target && !body.items.some((photo) => photo.id === target))) {
-          setError(body.error || "사진을 찾지 못했어요. 목록을 새로고침해 주세요.");
+        if (
+          !response.ok ||
+          !Array.isArray(body?.items) ||
+          body.items.some((photo) => !photo?.id || (day && photo.date !== day)) ||
+          (target && !body.items.some((photo) => photo.id === target))
+        ) {
+          setError(
+            typeof body?.error === "string" && body.error
+              ? body.error
+              : "사진을 찾지 못했어요. 목록을 새로고침해 주세요.",
+          );
           if (target) setTargetPhoto("");
           return;
         }

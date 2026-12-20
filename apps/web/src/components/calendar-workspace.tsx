@@ -251,6 +251,7 @@ export function CalendarWorkspace({
   const error = status === "ready" ? (localError ?? initialError) : initialError;
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [meetingRetry, setMeetingRetry] = useState(0);
   const [meetings, setMeetings] = useState<MeetingDay[]>([]);
   const [meetingError, setMeetingError] = useState("");
   const [meetingLoading, setMeetingLoading] = useState(true);
@@ -316,7 +317,8 @@ export function CalendarWorkspace({
   for (const event of events) {
     (event.kind === "personal" ? personalDates : sharedDates).add(event.date);
   }
-  if (!preview) for (const record of meetings) if (record.met) metDates.add(record.date);
+  if (!preview && status === "ready" && !waiting)
+    for (const record of meetings) if (record.met) metDates.add(record.date);
   const leading = new Date(Date.UTC(year, month, 1)).getUTCDay();
   const weekday = weekdays[new Date(Date.UTC(year, month, day)).getUTCDay()];
 
@@ -356,29 +358,36 @@ export function CalendarWorkspace({
     setMeetingNotice("");
   }
 
+  // Start the separately authenticated read while the signed-in shell is streaming.
+  // Keep one request across the transition to ready. Never render it before then.
+  const readMeetings = !preview && (waiting || status === "ready");
   useEffect(() => {
     void refresh;
-    if (preview || status !== "ready") return;
+    void meetingRetry;
+    if (!readMeetings) return;
     const controller = new AbortController();
     setMeetingLoading(true);
     setMeetingNotice("");
-    fetch(`/api/meetings?month=${monthKey}`, { cache: "no-store", signal: controller.signal })
+    fetch(`/api/meetings?month=${monthKey}`, {
+      cache: "no-store",
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+    })
       .then(async (response) => {
         const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "만난 날을 불러오지 못했어요.");
+        if (!response.ok || !Array.isArray(body)) throw new Error("만난 날을 불러오지 못했어요.");
         if (!controller.signal.aborted) {
           setMeetingError("");
           setMeetings(body);
         }
       })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setMeetingError(failure.message);
+      .catch(() => {
+        if (!controller.signal.aborted) setMeetingError("만난 날을 불러오지 못했어요.");
       })
       .finally(() => {
         if (!controller.signal.aborted) setMeetingLoading(false);
       });
     return () => controller.abort();
-  }, [monthKey, preview, status, refresh]);
+  }, [monthKey, readMeetings, refresh, meetingRetry]);
 
   const onMeetingSaved = useCallback((meeting: MeetingDay) => {
     setMeetings((current) => [...current.filter((item) => item.date !== meeting.date), meeting]);
@@ -395,18 +404,29 @@ export function CalendarWorkspace({
     }
     const controller = new AbortController();
     setLoading(true);
-    fetch(`/api/appointments?month=${monthKey}`, { cache: "no-store", signal: controller.signal })
+    fetch(`/api/appointments?month=${monthKey}`, {
+      cache: "no-store",
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+    })
       .then(async (response) => {
         const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "일정을 불러오지 못했어요.");
+        if (!response.ok || !Array.isArray(body)) {
+          if (!controller.signal.aborted)
+            setError(
+              typeof body?.error === "string" && body.error
+                ? body.error
+                : "일정을 불러오지 못했어요.",
+            );
+          return;
+        }
         if (!controller.signal.aborted) {
           setError("");
           setSavedEvents(body);
         }
       })
-      .catch((failure) => {
+      .catch(() => {
         if (!controller.signal.aborted)
-          setError(failure instanceof Error ? failure.message : "연결하지 못했어요.");
+          setError("일정을 불러오지 못했어요. 연결을 확인하고 다시 시도해 주세요.");
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -869,7 +889,7 @@ export function CalendarWorkspace({
                     </span>
                   )}
                 </div>
-                <div className="agenda-header-actions">
+                <div className="agenda-header-actions" data-pending={waiting || undefined}>
                   {!preview && status === "ready" && (
                     <>
                       <Link
@@ -917,7 +937,13 @@ export function CalendarWorkspace({
                   )}
                 </div>
               </header>
-              {waiting ? null : dayEvents.length ? (
+              {waiting ? (
+                <div className="empty-state agenda-loading" aria-hidden="true">
+                  <CalendarDays size={24} />
+                  <h3>일정 확인 중</h3>
+                  <p>약속을 불러오고 있어요.</p>
+                </div>
+              ) : dayEvents.length ? (
                 dayEvents.map((event) => (
                   <button
                     className={`appointment-row${event.kind === "personal" ? " has-author" : ""}`}
@@ -974,7 +1000,7 @@ export function CalendarWorkspace({
               <button
                 type="button"
                 className="text-button"
-                onClick={() => setRefresh((v) => v + 1)}
+                onClick={() => setMeetingRetry((v) => v + 1)}
                 disabled={meetingLoading}
               >
                 다시 불러오기
@@ -992,7 +1018,7 @@ export function CalendarWorkspace({
               today={today}
               record={meetings.find((item) => item.date === selected)}
               onSaved={onMeetingSaved}
-              onReload={() => setRefresh((value) => value + 1)}
+              onReload={() => setMeetingRetry((value) => value + 1)}
             />
           </LoadingRegion>
           {meetingNotice && (

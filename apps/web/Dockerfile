@@ -11,6 +11,8 @@ RUN npm run build
 
 FROM node:24.15.0-bookworm-slim AS runner
 WORKDIR /app
+# Limit glibc heap fragmentation on the small VM without reducing V8's heap limit.
+ENV MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=262144
 ENV NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000 NEXT_TELEMETRY_DISABLED=1
 COPY --from=builder --chown=node:node /app/apps/web/.next/standalone ./
 COPY --from=builder --chown=node:node /app/apps/web/.next/static ./apps/web/.next/static
