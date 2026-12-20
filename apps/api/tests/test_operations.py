@@ -116,6 +116,38 @@ def test_performance_window_ignores_stale_invalid_and_future_samples(tmp_path):
     assert monitor.minute_metrics(now + timedelta(hours=2), tmp_path) == {"samples": 0}
 
 
+def test_journal_timeline_keeps_failed_runs_without_record_contents(tmp_path):
+    now = datetime.fromtimestamp(10000, UTC)
+    base = {
+        "started_at": 9900,
+        "ts": 9905,
+        "duration_ms": 5000,
+        "stage": "done",
+        "mem_mib": 311,
+        "reason": "private",
+        "batch": {"private": 8},
+        "interval": {"steal_pct": 2.5, "iowait_pct": 4, "pswpin": 42, "pswpout": 1},
+    }
+    for index, row in enumerate(
+        [
+            base,
+            dict(base, started_at=9901, interval=None, stage="failed"),
+            dict(base, started_at=9902, mem_mib="private", interval={"pswpout": -5}),
+            dict(base, started_at=10001, ts=10002),
+            dict(base, started_at=4000, ts=4005),
+        ]
+    ):
+        (tmp_path / f"minute-{index:02d}.json").write_text(json.dumps(row))
+    timeline = []
+    summary = monitor.minute_metrics(now, tmp_path, timeline=timeline)
+    assert summary["samples"] == 3 and summary["failed"] == 1
+    assert timeline == [
+        [9900, 5000, 1, 311, 2.5, 4, 42, 1],
+        [9901, 5000, 0, 311, None, None, None, None],
+        [9902, 5000, 1, None, None, None, None, None],
+    ]
+
+
 def test_late_failure_and_missing_interval_cannot_disappear(tmp_path):
     for index, start in enumerate([60, 180, 188, 240]):
         duration = 101000 if not index else 4500

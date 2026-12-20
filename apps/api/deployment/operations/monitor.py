@@ -73,7 +73,7 @@ def ai_usage(timeout=15):
             process.wait(timeout=2)
 
 
-def minute_metrics(now, directory=Path("/run/we2day-reminders")):
+def minute_metrics(now, directory=Path("/run/we2day-reminders"), *, timeline=None):
     """Summarize the existing ring, never copy raw jobs or error details into status."""
     rows = []
     intervals = []
@@ -93,6 +93,8 @@ def minute_metrics(now, directory=Path("/run/we2day-reminders")):
             started = item.get("started_at")
             if type(started) is int and 0 <= item["ts"] - started < 3600:
                 slots.add(started // 60)
+                if timeline is not None and type(duration) is int:
+                    timeline.append(minute_point(item))
             interval = item["interval"]
             steal, wait = interval["steal_pct"], interval["iowait_pct"]
             if 0 <= steal <= 100 and 0 <= wait <= 100:
@@ -117,6 +119,29 @@ def minute_metrics(now, directory=Path("/run/we2day-reminders")):
         "steal_median_pct": median(row[0] for row in intervals) if intervals else None,
         "iowait_median_pct": median(row[1] for row in intervals) if intervals else None,
     }
+
+
+def minute_point(item):
+    """Fixed numeric fields for matching scheduled work to actual worker runs."""
+    interval = item.get("interval")
+    if not isinstance(interval, dict):
+        interval = {}
+
+    def number(value, maximum):
+        if type(value) in (int, float) and 0 <= value <= maximum:
+            return round(value, 1)
+        return None
+
+    return [
+        item["started_at"],
+        item["duration_ms"],
+        int(item["stage"] == "done"),
+        number(item.get("mem_mib"), 1048576),
+        number(interval.get("steal_pct"), 100),
+        number(interval.get("iowait_pct"), 100),
+        number(interval.get("pswpin"), 2**32),
+        number(interval.get("pswpout"), 2**32),
+    ]
 
 
 def memory_metrics(identity, root=Path("/sys/fs/cgroup/system.slice")):
@@ -239,6 +264,7 @@ def inspect(config, now=None):
             )
 
         check(field, fresh_report)
+    timeline = []
     report = {
         "format": 1,
         "checked_at": now.isoformat(),
@@ -248,7 +274,18 @@ def inspect(config, now=None):
         "performance": {
             "web_probe_ms": elapsed_ms,
             "memory": {name: data for name, (_, data) in states.items() if data},
-            "reminders": minute_metrics(now),
+            "reminders": minute_metrics(now, timeline=timeline),
+            "minute_fields": [
+                "start_unix",
+                "duration_ms",
+                "success",
+                "available_mib",
+                "steal_pct",
+                "iowait_pct",
+                "swap_in_pages",
+                "swap_out_pages",
+            ],
+            "minutes": sorted(timeline),
         },
     }
     if "we2day-api-1" in config["containers"]:
@@ -281,7 +318,8 @@ def main():
     try:
         result = inspect(json.loads(args.config.read_text()))
         write_report(args.output, result)
-        print(json.dumps(result))
+        # Keep the existing systemd journal record compact. No additional poller.
+        print(json.dumps(result, separators=(",", ":")))
         return 0 if result["status"] == "ok" else 1
     except Exception:
         print(json.dumps({"status": "failed", "format": 1}))
