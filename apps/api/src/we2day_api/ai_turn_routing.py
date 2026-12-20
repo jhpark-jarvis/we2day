@@ -13,7 +13,7 @@ from pydantic import Field
 from we2day_api.ai_dialogue import clock_value, date_value
 from we2day_api.ai_edits import targets
 from we2day_api.ai_model import structured_parameters
-from we2day_api.ai_place_policy import WORDS, norm, relational_area
+from we2day_api.ai_place_policy import LABELS, WORDS, norm, relational_area
 from we2day_api.ai_runtime import bounded_response
 from we2day_api.ai_turn_contract import DateSpec, Strict, TurnPlan
 from we2day_api.ai_wire import inference_usage, responses_inputs, responses_result
@@ -236,6 +236,35 @@ def region_goals(text, region):
     return [{"target": label, "kind": words[label], "area": region} for label in labels]
 
 
+def category_contrast(text):
+    """Bind a complete area + excluded category + requested category after search routing."""
+    match = re.fullmatch(
+        r"(?P<area>(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)"
+        r"(?:특별시|광역시|시|도)?\s+)?[가-힣]{1,8}(?:시|군|구|동|읍|면|역))에서\s+"
+        r"(?P<skip>[가-힣]{1,12}?)(?:은|는|을|를)?\s*(?:말고|빼고|제외하고)\s+"
+        r"(?P<want>[가-힣]{1,12}?)(?:만|을|를)?\s*(?:찾아|추천해|보여)\s*(?:줘요?|주세요)[.!]*",
+        text.strip(),
+    )
+    if not match or len(text) > 200 or relational_area(match["area"]):
+        return None
+    area, skip, want = match["area"], match["skip"], match["want"]
+    # Only entire category labels qualify. Unknown names, conflicting synonyms and
+    # additional constraints must go through normal extraction.
+    labels = {word: kind for kind, names in WORDS.items() for word in names}
+    if skip not in LABELS.values() or want not in labels or labels[skip] == labels[want]:
+        return None
+    return TurnPlan.model_validate(
+        {
+            "act": "request",
+            "operation": "search",
+            "pending": "resolve",
+            "delta": {"region": area, "activities": [want], "evidence": text},
+            "preferences": {"exclude_kinds": [labels[skip]], "evidence": text},
+            "searches": [{"target": want, "kind": labels[want], "area": area}],
+        }
+    )
+
+
 def activity_clock_edit(text, proposal):
     """Bind fully specified ordinal/time pairs only after the model selects edit."""
     if not proposal:
@@ -243,7 +272,7 @@ def activity_clock_edit(text, proposal):
     # The whole utterance must describe time assignments. Additional constraints,
     # questions and negation still require the full, validated argument path.
     clauses, matched = re.subn(
-        r"(?:으?로)?\s*(?:바꿔|변경해|설정해|수정해|옮겨)\s*줘(?:요)?[.!, ]*"
+        r"(?:으?로)?\s*(?:바꿔|변경해|설정해|수정해|옮겨|해)\s*(?:줘요?|주세요)[.!, ]*"
         r"(?:(?:다른|나머지)\s*(?:조건|내용|일정)은?\s*그대로[.! ]*)?$",
         "",
         text.strip(),
@@ -256,14 +285,16 @@ def activity_clock_edit(text, proposal):
     edits = {}
     for part in parts:
         match = re.fullmatch(
-            r"(?P<ordinal>(?:첫|두|세|네|\d{1,2})\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막)"
-            r"\s*(?:활동|일정|장소)?\s*(?:(?:시작\s*)?(?:시간|시각)(?:만|을|은)?|은|는)\s*"
+            r"(?P<ordinal>(?:첫|두|세|네|\d{1,2})\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막"
+            r"|첫(?=\s*(?:활동|일정|장소)))"
+            r"\s*(?:활동|일정|장소)?\s*(?:(?:시작\s*)?(?:시간|시각)(?:만|을|은)?|은|는|만|을|를)\s*"
             r"(?P<clock>\d{1,2}:\d{2}|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?)",
             part.strip(),
         )
         if not match:
             return None
-        indices, invalid = targets(match["ordinal"], len(proposal.activities))
+        ordinal = match["ordinal"]
+        indices, invalid = targets("첫째" if ordinal == "첫" else ordinal, len(proposal.activities))
         clock, question = clock_value(match["clock"])
         if invalid or len(indices) != 1 or not clock or question or indices[0] in edits:
             return None
@@ -290,6 +321,10 @@ def ready_route(route, body, context, today, proposal=None):
         return TurnPlan(act="request", operation="cancel", pending="resolve")
     if route.kind == "edit" and not (body.selected_places or body.chosen_places or body.brief):
         return activity_clock_edit(latest, proposal)
+    if route.kind == "search" and not (
+        body.selected_places or body.chosen_places or body.brief or route.continuation
+    ):
+        return category_contrast(latest)
     if route.kind == "date":
         parsed, question = date_value(latest, today)
         if parsed and not question:

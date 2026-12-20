@@ -1401,6 +1401,40 @@ def test_exclusion_restore_and_side_question_preserve_the_existing_course(monkey
     assert restored.context.dialogue.rejected_places == [] and restored.plan is None
 
 
+@pytest.mark.parametrize(
+    ("text", "area", "skip", "want"),
+    [
+        ("서울 종로구에서 카페는 제외하고 서점만 추천해 줘", "서울 종로구", "cafe", "서점"),
+        ("광안역에서 식당 말고 공원 찾아주세요", "광안역", "restaurant", "공원"),
+        ("연남동에서 서점을 빼고 카페를 보여줘", "연남동", "bookstore", "카페"),
+    ],
+)
+def test_search_binds_only_requested_category(monkeypatch, text, area, skip, want):
+    flow = EngineFlow(monkeypatch, BASE)
+    result = asyncio.run(flow.turn(text, decision(act="request", operation="search")))
+    assert len(flow.models) == 1 and len(flow.queries) == 1
+    assert result.context.region == area and result.context.activities == [want]
+    assert result.context.dialogue.excluded_kinds == [skip]
+    assert want in flow.queries[0][1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "집에서 카페 말고 공원 찾아줘",
+        "내일 강남역에서 서점 말고 공원 찾아줘",
+        "서울역에서 카페 말고 커피 찾아줘",
+        "서울역에서 샌드위치 말고 공원 찾아줘",
+        "서울역에서 카페 말고 서점이나 공원 찾아줘",
+        "강남역에서 카페 빼고 공원 찾아줘. 5시 이후로",
+    ],
+)
+def test_incomplete_category_contrast_requires_full_extraction(text):
+    from we2day_api.ai_turn_routing import category_contrast
+
+    assert category_contrast(text) is None
+
+
 def test_information_cannot_change_preferences():
     with pytest.raises(ValidationError):
         TurnPlan.model_validate(
@@ -1598,6 +1632,11 @@ def test_only_fully_covered_region_lists_can_supply_search_labels(text, expected
         ("첫 번째 활동 시작 시간만 오후 5시로 바꿔줘. 다른 조건은 그대로.", 0, "17:00"),
         ("두 번째 활동 시간만 18:00으로 바꿔줘", 1, "18:00"),
         ("마지막 일정 시각을 오전 11시 30분으로 수정해줘", 1, "11:30"),
+        ("두 번째만 17:10으로 옮겨줘", 1, "17:10"),
+        ("첫 일정을 13:40으로 수정해 주세요", 0, "13:40"),
+        ("1번을 13:40으로 수정해줘", 0, "13:40"),
+        ("두번째는 17:45로 해 줘", 1, "17:45"),
+        ("마지막 활동을 오후 5시 30분으로 변경해줘", 1, "17:30"),
     ],
 )
 def test_typed_clock_edit_preserves_all_other_fields(monkeypatch, text, index, time):
@@ -1612,6 +1651,9 @@ def test_typed_clock_edit_preserves_all_other_fields(monkeypatch, text, index, t
     "text",
     [
         "첫 번째 시간만 5시로 바꿔줘",
+        "첫 일정은 13:00, 1번만 14:00으로 해 줘",
+        "마지막만 오후 6시에 맞춰서 끝나게 해줘",
+        "1번을 13:40으로 수정하지 말아 주세요",
         "두 번째 시간만 18:00으로 바꿔줘. 예산도 줄여줘",
         "첫 번째 시간만 18:00으로 바꿔줘?",
         "세 번째 시간만 14:00으로 바꿔줘",
