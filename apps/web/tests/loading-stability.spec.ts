@@ -92,6 +92,33 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
   await page.getByRole("button", { name: "둘의 사진으로 저장", exact: true }).click();
   await expect(page.getByText("1장 저장 완료")).toBeVisible();
 
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const theme of ["warm", "white", "pongni", "dumung", "sopoo", "kuku"]) {
+    await page
+      .context()
+      .addCookies([{ name: "we2day-theme", value: theme, domain: "127.0.0.1", path: "/" }]);
+    await open(page, "/memories");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: "기록 검색", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "기록 검색" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "기록 검색 닫기" })).toBeInViewport();
+    expect(
+      await dialog.evaluate((node) => node.scrollWidth - node.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await page.goBack();
+    await expect(dialog).not.toBeVisible();
+    await expect(page).toHaveURL(/\/memories(?:\?|$)/);
+    await page.goForward();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "기록 검색 닫기" }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page.getByRole("button", { name: "기록 검색", exact: true })).toBeFocused();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+    ).toBeLessThanOrEqual(1);
+  }
+
   for (const [width, theme] of [
     [390, "warm"],
     [1280, "white"],

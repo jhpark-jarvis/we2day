@@ -707,7 +707,7 @@ function RecordSearchDialog({
   onPhoto: (date: string, id: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
-  const [view, push, replace] = usePageHistory("album-search", { mode: "" });
+  const [view, push, , back] = usePageHistory("album-search", { mode: "" });
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useId();
@@ -727,7 +727,7 @@ function RecordSearchDialog({
         title="기록 검색"
         aria-haspopup="dialog"
         onClick={() => {
-          replace({ mode: "search" });
+          push({ mode: "search" });
         }}
       >
         <Search size={20} aria-hidden="true" />
@@ -736,10 +736,15 @@ function RecordSearchDialog({
         ref={dialog}
         className="record-search-dialog"
         aria-labelledby={heading}
-        onClose={(event) => {
+        onCancel={(event) => {
           if (event.target !== event.currentTarget) return;
-          if (view.mode === "search") replace({ mode: "" });
-          trigger.current?.focus({ preventScroll: true });
+          event.preventDefault();
+          back({ mode: "" });
+        }}
+        onClose={(event) => {
+          // Native close events can arrive after a rapid Back → Forward traversal.
+          if (event.target !== event.currentTarget || event.currentTarget.open) return;
+          if (!view.mode) trigger.current?.focus({ preventScroll: true });
         }}
         onClickCapture={(event) => {
           const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
@@ -757,7 +762,7 @@ function RecordSearchDialog({
               event.preventDefault();
               push({ mode: "album" });
               onPhoto(day, id);
-            } else dialog.current?.close();
+            }
           }
         }}
       >
@@ -767,7 +772,7 @@ function RecordSearchDialog({
             type="button"
             className="icon-button"
             aria-label="기록 검색 닫기"
-            onClick={() => dialog.current?.close()}
+            onClick={() => back({ mode: "" })}
           >
             <X size={20} aria-hidden="true" />
           </button>

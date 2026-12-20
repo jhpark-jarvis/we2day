@@ -240,8 +240,13 @@ export async function callBinaryApi(
         signal: requestSignal(init.signal, path === "/photos/export" ? 60_000 : 20_000),
       },
     );
-    if (!response.ok) return new Response(null, { status: response.status });
-    return new Response(await response.arrayBuffer(), {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return new Response(null, { status: response.status });
+    }
+    // Forward photos with backpressure. Finish generated exports before offering a download.
+    const body = contentType === "image/webp" ? response.body : await response.arrayBuffer();
+    return new Response(body, {
       headers: {
         "Content-Type": contentType,
         ...timingHeaders({ serverTiming: response.headers.get("Server-Timing") || "" }),
@@ -252,6 +257,6 @@ export async function callBinaryApi(
   }
 }
 
-export async function callImageApi(path: string) {
-  return callBinaryApi(path);
+export async function callImageApi(path: string, signal: AbortSignal) {
+  return callBinaryApi(path, { signal });
 }

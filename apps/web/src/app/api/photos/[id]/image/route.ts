@@ -17,6 +17,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (thumbnail) conditions.set("thumbnail", "true");
   const result = await callImageApi(
     `/photos/${id}/image${conditions.size ? `?${conditions}` : ""}`,
+    request.signal,
   );
   const serverTiming = result.headers.get("Server-Timing");
   return new Response(result.body, {

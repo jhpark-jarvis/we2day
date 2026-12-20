@@ -16,6 +16,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "앨범 월을 확인해 주세요." }, { status: 422, headers });
     const result = await callApi<{ month: string; days: { date: string; count: number }[] }>(
       `/photos/dates?month=${month}`,
+      { signal: request.signal },
     );
     return NextResponse.json(result.error ? { error: result.error } : result.data, {
       status: result.status,
@@ -36,6 +37,7 @@ export async function GET(request: NextRequest) {
     target
       ? `/photos/window?date=${date}&target=${target}`
       : `/photos?${trash ? `trash=true${date ? `&date=${date}` : ""}` : `date=${date}`}${after ? `&after=${after}` : ""}`,
+    { signal: request.signal },
   );
   return NextResponse.json(result.error ? { error: result.error } : result.data, {
     status: result.status,
