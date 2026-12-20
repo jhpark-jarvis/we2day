@@ -6,6 +6,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+CPUWeight=60
+IOWeight=60
+Nice=5
 User=ubuntu
 WorkingDirectory=/opt/we2day
 StateDirectory=we2day-reminders

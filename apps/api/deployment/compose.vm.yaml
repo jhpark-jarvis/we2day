@@ -29,6 +29,7 @@ services:
     mem_limit: 96m
     memswap_limit: 128m
     cpus: 0.25
+    cpu_shares: 512
     read_only: true
     tmpfs: ["/tmp:size=8m,mode=1777"]
     volumes:

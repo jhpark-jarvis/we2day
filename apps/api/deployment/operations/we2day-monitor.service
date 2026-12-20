@@ -5,6 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+CPUWeight=25
+IOWeight=25
+Nice=10
+# Keep new maintenance work away from the minute boundary used by reminders.
+ExecStartPre=/usr/bin/python3 -ISc "import time; s=time.time()%%60; time.sleep((20-s)%%60 if s<20 or s>=50 else 0)"
 User=ubuntu
 WorkingDirectory=/opt/we2day-operations
 ExecStart=/usr/bin/python3 monitor.py --config config.json --output status.json

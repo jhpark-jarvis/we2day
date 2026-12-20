@@ -100,15 +100,59 @@ def test_performance_window_ignores_stale_invalid_and_future_samples(tmp_path):
         (tmp_path / f"minute-{index:02d}.json").write_text(json.dumps(row))
     (tmp_path / "minute-06.json").write_text("{")
     assert monitor.minute_metrics(now, tmp_path) == {
-        "samples": 3,
+        "samples": 4,
+        "interval_samples": 3,
+        "over_minute": 0,
+        "max_ms": 6000,
+        "start_minutes": 0,
+        "start_gaps": None,
         "failed": 1,
         "latest_age_s": 10,
-        "median_ms": 2000,
-        "p95_ms": 3000,
+        "median_ms": 2500,
+        "p95_ms": 6000,
         "steal_median_pct": 2,
         "iowait_median_pct": 3,
     }
     assert monitor.minute_metrics(now + timedelta(hours=2), tmp_path) == {"samples": 0}
+
+
+def test_late_failure_and_missing_interval_cannot_disappear(tmp_path):
+    for index, start in enumerate([60, 180, 188, 240]):
+        duration = 101000 if not index else 4500
+        sample = {
+            "ts": start + duration // 1000,
+            "started_at": start,
+            "duration_ms": duration,
+            "stage": "done" if index else "wait",
+        }
+        (tmp_path / f"minute-{index:02d}.json").write_text(json.dumps(sample))
+    report = monitor.minute_metrics(datetime.fromtimestamp(255, UTC), tmp_path)
+    assert report["start_minutes"] == 3 and report["start_gaps"] == 1
+    assert report["failed"] == report["over_minute"] == 1
+    assert report["interval_samples"] == 0 and report["steal_median_pct"] is None
+    assert report["p95_ms"] == 101000
+
+
+def test_unit_snapshot_matches_by_name_and_fails_closed(monkeypatch):
+    calls = []
+
+    def snapshot(*args):
+        calls.append(args)
+        raise monitor.subprocess.CalledProcessError(
+            1,
+            args,
+            output="Result=success\nId=b\nActiveState=inactive\n\n"
+            "Id=c\nResult=timeout\n\nActiveState=active\nId=a\n",
+        )
+
+    monkeypatch.setattr(monitor, "command", snapshot)
+    assert monitor.unit_states(["a", "missing"], ["b", "c"]) == {
+        "a": True,
+        "missing": False,
+        "b": True,
+        "c": False,
+    }
+    assert len(calls) == 1
 
 
 def test_memory_counters_optional_and_numeric_only(tmp_path):

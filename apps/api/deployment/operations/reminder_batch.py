@@ -1,6 +1,7 @@
 """Run one isolated notification batch. Never retry an uncertain delivery."""
 
 import argparse
+import hashlib
 import http.client
 import json
 import re
@@ -84,6 +85,38 @@ def checked(data):
     return data["Id"], state["Status"], state["ExitCode"], state["StartedAt"]
 
 
+def release_revision():
+    """Ignore only a literal web image in the standalone, non-secret release file."""
+    env = Path(".env")
+    compose = Path("compose.yaml")
+    if env.stat().st_size > 8192 or compose.stat().st_size > 65536:
+        return None
+    config = compose.read_bytes()
+    if config.count(b"WE2DAY_WEB_IMAGE") != 1 or not re.search(
+        rb"(?m)^  web:\r?\n    <<: \*runtime\r?\n    image: '\${WE2DAY_WEB_IMAGE:\?", config
+    ):
+        return None
+    data = env.read_bytes()
+    # Unknown layout, interpolation or multi-line values retain full invalidation.
+    keys = {
+        b"WE2DAY_" + key
+        for key in (b"API_IMAGE", b"WEB_IMAGE", b"SITE_ORIGIN", b"ALLOWED_ORIGINS", b"WEB_PORT")
+    }
+    lines = data.splitlines()
+    if len(lines) != len(keys) or {line.partition(b"=")[0] for line in lines} != keys:
+        return None
+    for line in lines:
+        name, _, value = line.partition(b"=")
+        if name == b"WE2DAY_ALLOWED_ORIGINS":
+            if not re.fullmatch(rb"""('?)\["[a-zA-Z0-9./:_-]+"\]\1""", value):
+                return None
+        elif not re.fullmatch(rb"[a-zA-Z0-9.:_/@-]+", value):
+            return None
+    return hashlib.sha256(
+        b"\n".join(line for line in lines if not line.startswith(b"WE2DAY_WEB_IMAGE="))
+    ).hexdigest()
+
+
 def revision():
     result = []
     for name in FILES:
@@ -92,6 +125,8 @@ def revision():
             raise RuntimeError("missing input")
         stat = path.stat()
         result.append([stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+    # Keep tracking compose, worker.env and CA rotation by inode and timestamps.
+    result[0] = release_revision() or result[0]
     return result
 
 
@@ -205,7 +240,7 @@ def main(prepare=False):
     import fcntl
 
     start = time.monotonic()
-    report = {"stage": "lock", "reuse": False}
+    report = {"stage": "lock", "reuse": False, "started_at": int(time.time())}
     before = None
     with suppress(Exception):
         before = sample()

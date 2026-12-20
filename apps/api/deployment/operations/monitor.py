@@ -76,6 +76,8 @@ def ai_usage(timeout=15):
 def minute_metrics(now, directory=Path("/run/we2day-reminders")):
     """Summarize the existing ring, never copy raw jobs or error details into status."""
     rows = []
+    intervals = []
+    slots = set()
     for minute in range(60):
         path = directory / f"minute-{minute:02d}.json"
         try:
@@ -83,16 +85,18 @@ def minute_metrics(now, directory=Path("/run/we2day-reminders")):
                 continue
             item = json.loads(path.read_bytes())
             age = now.timestamp() - item["ts"]
-            interval = item["interval"]
             duration = item["duration_ms"]
+            if not (0 <= age < 3600 and 0 <= duration < 3600000):
+                continue
+            # A slow or failed run can lose its /proc interval. Keep the job itself.
+            rows.append((age, duration, item["stage"] == "done"))
+            started = item.get("started_at")
+            if type(started) is int and 0 <= item["ts"] - started < 3600:
+                slots.add(started // 60)
+            interval = item["interval"]
             steal, wait = interval["steal_pct"], interval["iowait_pct"]
-            if (
-                0 <= age < 3600
-                and 0 <= duration < 3600000
-                and 0 <= steal <= 100
-                and 0 <= wait <= 100
-            ):
-                rows.append((age, duration, steal, wait, item["stage"] == "done"))
+            if 0 <= steal <= 100 and 0 <= wait <= 100:
+                intervals.append((steal, wait))
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
     if not rows:
@@ -101,11 +105,17 @@ def minute_metrics(now, directory=Path("/run/we2day-reminders")):
     return {
         "samples": len(rows),
         "latest_age_s": int(min(rows)[0]),
-        "failed": sum(not row[4] for row in rows),
+        "failed": sum(not row[2] for row in rows),
+        "over_minute": sum(duration >= 60000 for duration in times),
+        "max_ms": times[-1],
+        # Only gaps bracketed by observed starts. Do not infer missed deliveries.
+        "start_minutes": len(slots),
+        "start_gaps": max(slots) - min(slots) + 1 - len(slots) if slots else None,
         "median_ms": median(times),
         "p95_ms": times[math.ceil(len(rows) * 0.95) - 1],
-        "steal_median_pct": median(row[2] for row in rows),
-        "iowait_median_pct": median(row[3] for row in rows),
+        "interval_samples": len(intervals),
+        "steal_median_pct": median(row[0] for row in intervals) if intervals else None,
+        "iowait_median_pct": median(row[1] for row in intervals) if intervals else None,
     }
 
 
@@ -160,6 +170,27 @@ def container_states(names):
     return states
 
 
+def unit_states(timers, services):
+    """Read one systemd snapshot, matching units by name even with partial results."""
+    states = dict.fromkeys([*timers, *services], False)
+    if not states:
+        return states
+    try:
+        output = command("systemctl", "show", "--property=Id,ActiveState,Result", "--", *states)
+    except subprocess.CalledProcessError as error:
+        output = error.output or ""
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return states
+    for block in output.split("\n\n"):
+        values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        name = values.get("Id")
+        if name in timers:
+            states[name] = values.get("ActiveState") == "active"
+        elif name in services:
+            states[name] = values.get("Result") == "success"
+    return states
+
+
 def inspect(config, now=None):
     now = now or datetime.now(UTC)
     checks = {}
@@ -173,16 +204,7 @@ def inspect(config, now=None):
     states = container_states(config["containers"])
     for container in config["containers"]:
         checks[container] = states.get(container, (False, {}))[0]
-    for timer in config["timers"]:
-        check(timer, lambda name=timer: command("systemctl", "is-active", name).strip() == "active")
-    for service in config["services"]:
-        check(
-            service,
-            lambda name=service: (
-                command("systemctl", "show", name, "--property=Result", "--value").strip()
-                == "success"
-            ),
-        )
+    checks.update(unit_states(config["timers"], config["services"]))
     usage = shutil.disk_usage(config["disk"])
     check("disk", lambda: usage.free >= 2 * 1024**3 and usage.used / usage.total < 0.8)
     check(

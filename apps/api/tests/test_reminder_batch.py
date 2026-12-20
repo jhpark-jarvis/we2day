@@ -54,6 +54,41 @@ def test_prepare_reuse_and_rotation(setup, capsys):
     assert "private_value" not in Path("worker.json").read_text()
 
 
+def test_web_image_only_release_reuses_worker_with_verified_inputs(setup):
+    compose = Path(batch.__file__).parents[1] / "compose.vm.yaml"
+    Path("compose.yaml").write_bytes(compose.read_bytes())
+    env = Path(".env")
+    release = (
+        "WE2DAY_API_IMAGE=api:one\nWE2DAY_WEB_IMAGE=web:one\n"
+        "WE2DAY_SITE_ORIGIN=https://example.org\nWE2DAY_WEB_PORT=3200\n"
+        """WE2DAY_ALLOWED_ORIGINS='["https://example.org"]'\n"""
+    )
+    env.write_text(release)
+    original = batch.revision()
+    batch.write(Path("worker.json"), [ID, original])
+    batch.inspect_worker.return_value = EXITED
+    env.write_text(release.replace("web:one", "web:two"))
+    assert batch.main(prepare=True) == 0
+    batch.docker.assert_not_called()
+    batch.engine_request.assert_not_called()
+    assert "example.org" not in Path("worker.json").read_text()
+    for change in (
+        release.replace("api:one", "api:two"),
+        release.replace("api:one", "${WE2DAY_WEB_IMAGE}"),
+        release.replace("3200", "3000"),
+        release + "WE2DAY_WEB_IMAGE=other\n",
+        release + "UNKNOWN=x\n",
+    ):
+        env.write_text(change)
+        assert batch.revision() != original
+    env.write_text(release)
+    Path("worker.env").write_text("rotated")
+    assert batch.revision() != original
+    with Path("compose.yaml").open("a") as out:
+        out.write("\n# another WE2DAY_WEB_IMAGE reference\n")
+    assert batch.release_revision() is None
+
+
 def test_lock_busy_or_engine_unknown_never_starts(setup):
     sys.modules["fcntl"].flock.side_effect = BlockingIOError()
     assert batch.main() == 1
