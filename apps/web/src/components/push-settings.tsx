@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { LoadingRegion } from "@/components/loading-region";
 
 type Configuration = {
@@ -30,7 +30,27 @@ function publicKey(value: string) {
   );
   return Uint8Array.from(data, (c) => c.charCodeAt(0));
 }
-export function PushSettings() {
+export function PushSettings({ children }: { children: ReactNode }) {
+  const panel = useRef<HTMLDetailsElement>(null);
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    // Native details can be opened before hydration or restored by history.
+    if (panel.current?.open) setOpened(true);
+  }, []);
+  return (
+    <details
+      ref={panel}
+      onToggle={(event) => {
+        if (event.currentTarget.open) setOpened(true);
+      }}
+    >
+      {children}
+      {opened && <DeviceSettings />}
+    </details>
+  );
+}
+
+function DeviceSettings() {
   const [config, setConfig] = useState<Configuration | null>(null);
   const [supported, setSupported] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission>("default");

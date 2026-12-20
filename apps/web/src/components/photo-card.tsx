@@ -125,6 +125,7 @@ function PhotoActionForm({
 
 export function PhotoCard({
   photo,
+  priority = false,
   userId,
   trash,
   onChanged,
@@ -147,6 +148,7 @@ export function PhotoCard({
   onSelect?: () => void;
   authorName?: string;
   albumPhotos?: SharedPhoto[];
+  priority?: boolean;
   albumOffset?: number;
   albumTotal?: number;
   onViewerReturn?: (id: string) => void;
@@ -154,6 +156,11 @@ export function PhotoCard({
 }) {
   const [now, setNow] = useState(0);
   const [imageError, setImageError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const checkThumbnail = useCallback((node: HTMLImageElement | null) => {
+    // Eager thumbnails can finish before React attaches the error handler.
+    if (node?.complete && node.naturalWidth === 0) setImageError(true);
+  }, []);
   const [viewing, setViewing] = useState<string>();
   const [actionError, setActionError] = useState("");
   const [trashOptions, setTrashOptions] = useState(false);
@@ -198,12 +205,15 @@ export function PhotoCard({
   const thumbnail = (
     // biome-ignore lint/performance/noImgElement: private authenticated image, no public proxy
     <img
+      key={attempt}
+      ref={checkThumbnail}
       src={`${imagePath}${trash ? "&" : "?"}thumbnail=true`}
       alt={photo.caption || `${photo.date} 함께한 날의 사진`}
       width={photo.width}
       height={photo.height}
-      loading={albumPhotos?.[0]?.id === photo.id ? "eager" : "lazy"}
-      fetchPriority={albumPhotos?.[0]?.id === photo.id ? "high" : "auto"}
+      loading={priority ? "eager" : "lazy"}
+      fetchPriority={priority ? "high" : "auto"}
+      onLoad={() => setImageError(false)}
       onError={() => setImageError(true)}
     />
   );
@@ -451,7 +461,21 @@ export function PhotoCard({
         </p>
       )}
       {imageError && (
-        <p className="error-message">사진을 불러오지 못했어요. 목록을 새로고침해 주세요.</p>
+        <div className="calendar-toolbar">
+          <p className="error-message" role="alert">
+            사진을 불러오지 못했어요.
+          </p>
+          <button
+            className="text-button"
+            type="button"
+            onClick={() => {
+              setImageError(false);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            사진 다시 불러오기
+          </button>
+        </div>
       )}
       {photo.purging_at && (
         <p className="photo-local-notice">

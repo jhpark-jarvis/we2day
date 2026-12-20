@@ -71,14 +71,13 @@ export default async function SettingsPage() {
         <section className="settings-section settings-menu" aria-label="일상">
           <h2>일상</h2>
           <ThemePicker initialTheme={theme} />
-          <details>
+          <PushSettings>
             <summary>
               <Bell size={20} aria-hidden="true" />
               <span>푸시 알림</span>
               <ChevronDown size={16} aria-hidden="true" />
             </summary>
-            <PushSettings />
-          </details>
+          </PushSettings>
           <Link href="/settings/places" prefetch={false}>
             <MapPin size={20} aria-hidden="true" />
             <span>자주 가는 곳</span>

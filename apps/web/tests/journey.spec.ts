@@ -116,7 +116,10 @@ test("wishlist to published day and author-controlled report sharing", async ({
     await expect(a.getByRole("button", { name: "개인 초안 저장", exact: true })).toBeEnabled();
     await mirror.close();
     await open(a, "/plans");
-    await a.getByRole("button", { name: /아직 확정하지 않은 변경안/ }).click();
+    await a
+      .getByRole("button", { name: /아직 확정하지 않은 변경안/ })
+      .filter({ hasText: "아직 확정하지 않은 변경안" })
+      .click();
     await a.getByRole("button", { name: "저장한 내용으로 새 플랜 복제" }).click();
     await expect(a.getByLabel("플랜 이름", { exact: true })).toHaveValue(
       "아직 확정하지 않은 변경안 · 복사",

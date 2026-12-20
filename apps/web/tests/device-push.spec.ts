@@ -68,15 +68,17 @@ test("device push explicit permission, retry, revoke and logout", async ({
   let automatic = false,
     automaticFail = true;
   const actions: string[] = [];
-  await page.route("**/api/push/config", (route) =>
-    route.fulfill({
+  let configCalls = 0;
+  await page.route("**/api/push/config", (route) => {
+    configCalls++;
+    return route.fulfill({
       json: {
         configured: true,
         public_key: "B".repeat(87),
         automatic_available: true,
       },
-    }),
-  );
+    });
+  });
   await page.route("**/api/push/device", async (route) => {
     const body = route.request().postDataJSON();
     if (body.action === "register") {
@@ -107,9 +109,16 @@ test("device push explicit permission, retry, revoke and logout", async ({
   await page.getByRole("button", { name: "로그인", exact: true }).click();
   await expect(page).toHaveURL(/\/account$/);
   await page.goto("/settings");
-  await page.locator("summary").filter({ hasText: "푸시 알림" }).click();
+  const summary = page.locator("summary").filter({ hasText: "푸시 알림" });
+  await expect(summary).toBeVisible();
+  expect(configCalls).toBe(0);
+  await summary.click();
   const panel = page.getByRole("region", { name: "이 기기의 알림", exact: true });
   await expect(panel.getByRole("button", { name: "이 기기에서 알림 켜기" })).toBeEnabled();
+  await summary.click();
+  await summary.click();
+  await expect(panel).toBeVisible();
+  expect(configCalls).toBe(1);
   expect(
     await page.evaluate(
       () =>

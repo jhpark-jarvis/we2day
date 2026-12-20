@@ -336,6 +336,7 @@ test("slow reads preserve content geometry, block stale edits and recover in bot
     let settingsBox: Awaited<ReturnType<typeof geometry>>;
     try {
       await page.goto("/settings");
+      await page.locator("summary").filter({ hasText: "푸시 알림" }).click();
       await config.started;
       const panel = page.getByRole("region", { name: "이 기기의 알림" });
       await expect(panel.locator(".loading-veil")).toBeVisible();

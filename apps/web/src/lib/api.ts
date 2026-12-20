@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { createAuthClient } from "@/lib/auth/server";
 
 const errors: Record<string, string> = {
@@ -91,6 +92,13 @@ const errors: Record<string, string> = {
     "장소 검색에 연결하지 못했어요. 검색어를 유지했으니 다시 시도해 주세요.",
 };
 
+// Parallel reads in one React server render share the session lookup. Each
+// API request still verifies the token and reads its own uncached response.
+async function readSession(client: NonNullable<Awaited<ReturnType<typeof createAuthClient>>>) {
+  return client.auth.getSession();
+}
+const renderSession = cache(readSession);
+
 export async function callApi<T>(path: string, init: RequestInit = {}) {
   const failure = (status: number, error: string) => ({
     data: null as T | null,
@@ -102,7 +110,10 @@ export async function callApi<T>(path: string, init: RequestInit = {}) {
     const client = await createAuthClient();
     if (!client) return failure(503, "지금은 공유 공간에 연결할 수 없어요.");
     // This supplies a token only. FastAPI verifies identity; SQL enforces membership.
-    const { data, error } = await client.auth.getSession();
+    const { data, error } =
+      !init.method || init.method === "GET"
+        ? await renderSession(client)
+        : await readSession(client);
     if (error || !data.session) return failure(401, "로그인이 필요해요. 다시 로그인해 주세요.");
     const response = await fetch(
       `${process.env.WE2DAY_API_URL || "http://127.0.0.1:8000"}${path}`,

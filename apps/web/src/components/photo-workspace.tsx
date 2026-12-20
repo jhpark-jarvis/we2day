@@ -18,6 +18,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -564,11 +565,12 @@ export function PhotoWorkspace({
                     target={loadedAlbum === album ? targetPhoto : ""}
                     onLocated={setTargetPhoto}
                   >
-                    {(photo) => (
+                    {(photo, visible) => (
                       <PhotoCard
                         authorName={names[photo.created_by]}
                         key={`${photo.id}:${photo.lifecycle_version}`}
                         photo={photo}
+                        priority={visible}
                         userId={userId}
                         trash={trash}
                         onChanged={changed}
@@ -795,7 +797,7 @@ function PhotoCollection({
 }: {
   offset: number;
   total?: number;
-  children: (photo: SharedPhoto) => ReactNode;
+  children: (photo: SharedPhoto, visible: boolean) => ReactNode;
   carousel: boolean;
   items: SharedPhoto[];
   target: string;
@@ -804,25 +806,27 @@ function PhotoCollection({
   const count = items.length;
   const id = useId();
   const strip = useRef<HTMLElement>(null);
-  const [index, setIndex] = useState(0);
+  const [slideIndex, setIndex] = useState(0);
   const lastIndex = Math.max(0, count - 1);
+  // A search may open the very end of a window. Mount only that neighbourhood
+  // on the first render, before the browser starts fetching other thumbnails.
+  const requested = target ? items.findIndex((photo) => photo.id === target) : -1;
+  const index = requested >= 0 ? requested : Math.min(slideIndex, lastIndex);
   const selectedPhoto = items[index];
   const pendingFocus = useRef<string>("");
-  useEffect(() => {
-    if (!target || !strip.current) return;
-    const position = items.findIndex((p) => p.id === target);
-    if (position < 0) return;
+  useLayoutEffect(() => {
+    if (requested < 0 || !strip.current) return;
     const el = strip.current;
-    const node = el.children[position];
+    const node = el.children[requested];
     if (!node) return;
     el.scrollTo({
       left: el.scrollLeft + node.getBoundingClientRect().left - el.getBoundingClientRect().left,
       behavior: "instant",
     });
     pendingFocus.current = target;
-    setIndex(position);
+    setIndex(requested);
     onLocated("");
-  }, [items, target, onLocated]);
+  }, [requested, target, onLocated]);
   // Only focus after React has mounted the target and cleared its inert attribute.
   useEffect(() => {
     if (target || !pendingFocus.current || pendingFocus.current !== selectedPhoto?.id) return;
@@ -857,7 +861,8 @@ function PhotoCollection({
     event.preventDefault();
     move(index + (event.key === "ArrowRight" ? 1 : -1));
   }
-  if (!carousel) return <div className="shared-photo-grid">{items.map(children)}</div>;
+  if (!carousel)
+    return <div className="shared-photo-grid">{items.map((photo) => children(photo, false))}</div>;
   return (
     <>
       <section
@@ -881,7 +886,7 @@ function PhotoCollection({
       >
         {items.map((photo, position) => (
           <div key={photo.id} className="photo-slide" inert={position !== index}>
-            {Math.abs(position - index) <= 1 ? children(photo) : null}
+            {Math.abs(position - index) <= 1 ? children(photo, position === index) : null}
           </div>
         ))}
       </section>

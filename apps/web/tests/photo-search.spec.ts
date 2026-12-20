@@ -215,6 +215,28 @@ test("photo reference search shares active photos and preserves conditions after
           .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 640),
       )
       .toBe(true);
+    const active = page.locator(".photo-slide:not([inert]) .album-photo-open img");
+    const thumbnails = "**/api/photos/*/image?thumbnail=true";
+    await page.route(thumbnails, (request) => request.fulfill({ status: 503 }));
+    await page.reload();
+    const retry = page
+      .locator(".photo-slide:not([inert])")
+      .getByRole("button", { name: "사진 다시 불러오기" });
+    await expect(retry).toBeVisible();
+    const src = await active.getAttribute("src");
+    if (!src) throw new Error("Missing active thumbnail");
+    const imageUrl = new URL(src, page.url()).href;
+    await page.unroute(thumbnails);
+    const success = page.waitForResponse(
+      (response) => response.url() === imageUrl && response.ok(),
+    );
+    await retry.click();
+    await success;
+    await expect(retry).not.toBeVisible();
+    await expect(active).toHaveAttribute("src", src);
+    await expect
+      .poll(() => active.evaluate((node: HTMLImageElement) => node.naturalWidth))
+      .toBe(640);
     expect(errors).toEqual([]);
   } finally {
     await page.context().setOffline(false);
@@ -297,6 +319,9 @@ async function checkLaterPage(page: Page, repeatCursor = false) {
       .getByRole("button", { name: "사진 크게 보기", exact: true })
       .and(page.getByTitle(target.caption, { exact: true }));
     await expect(openPhoto).toBeFocused();
+    await expect(openPhoto.locator("img")).toHaveAttribute("loading", "eager");
+    await expect(openPhoto.locator("img")).toHaveAttribute("fetchpriority", "high");
+    await expect(page.locator('.photo-slide[inert] img[fetchpriority="high"]')).toHaveCount(0);
     await openPhoto.click();
     await page.getByRole("button", { name: "사진 크게 보기 닫기" }).click();
     await expect(page.locator(".album-current")).toContainText(target.caption);
