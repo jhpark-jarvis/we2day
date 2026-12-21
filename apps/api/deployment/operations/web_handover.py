@@ -1,8 +1,106 @@
 """Temporary routing for the dedicated HTTPS proxy during a web-only rollout."""
 
+import os
 import re
+import stat
 import time
 from contextlib import contextmanager
+from pathlib import Path
+
+
+def reserve_host(path: Path):
+    """Hold the same advisory lock for image loading, rollout and history review."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("regular lock file required")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return os.fdopen(fd, "r+b")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def host_sample(proc=Path("/proc")):
+    """Read cheap kernel counters. No journal scans or container engine calls."""
+
+    def avg10(kind, group):
+        lines = (proc / "pressure" / kind).read_text().splitlines()
+        row = next(line.split() for line in lines if line.startswith(group + " "))
+        return float(dict(pair.split("=", 1) for pair in row[1:])["avg10"])
+
+    try:
+        memory = (proc / "meminfo").read_text().splitlines()
+        free = int(next(s for s in memory if s.startswith("MemAvailable:")).split()[1])
+        counts = dict(line.split() for line in (proc / "vmstat").read_text().splitlines())
+        return {
+            "available_mib": free // 1024,
+            "memory_full": avg10("memory", "full"),
+            "io_full": avg10("io", "full"),
+            "io_some": avg10("io", "some"),
+            "cpu_some": avg10("cpu", "some"),
+            "swap_in": int(counts["pswpin"]),
+            "major_faults": int(counts["pgmajfault"]),
+        }
+    except (OSError, ValueError, KeyError, StopIteration, IndexError):
+        return None
+
+
+def has_capacity(sample, *, minimum_mib=255):
+    return bool(
+        sample
+        and sample["available_mib"] >= minimum_mib
+        and 0 <= sample["memory_full"] < 5
+        and 0 <= sample["io_full"] < 10
+        and 0 <= sample["io_some"] < 25
+        and 0 <= sample["cpu_some"] < 30
+        and sample["swap_in"] >= 0
+        and sample["major_faults"] >= 0
+    )
+
+
+def await_preflight(*, timeout=300, sample=host_sample, eligible=lambda: True):
+    """Wait for three quiet readings including two complete paging intervals."""
+    deadline = time.monotonic() + timeout
+    consecutive = 0
+    previous = None
+    previous_at = 0.0
+    while time.monotonic() < deadline:
+        current = sample()
+        now = time.monotonic()
+        if not has_capacity(current):
+            consecutive = 0
+        elif consecutive and previous:
+            elapsed = now - previous_at
+            # A cold read burst can precede the 10-second PSI moving average.
+            quiet = (
+                0 < elapsed <= 6
+                and 0 <= current["swap_in"] - previous["swap_in"] < 128 * elapsed
+                and 0 <= current["major_faults"] - previous["major_faults"] < 250 * elapsed
+            )
+            consecutive = consecutive + 1 if quiet else 1
+        else:
+            consecutive = 1
+        if consecutive >= 3 and now < deadline and eligible():
+            return current
+        previous, previous_at = current, now
+        time.sleep(min(3, max(0, deadline - now)))
+    raise TimeoutError("host busy, preparation deferred")
+
+
+def check_web(probe, *, limit=3.0):
+    """A slow first request must stop the rollout, even if later requests succeed."""
+    timings = {}
+    for path in ("/", "/login"):
+        start = time.monotonic()
+        result = probe(path)
+        elapsed = time.monotonic() - start
+        if result != (200, None) or elapsed >= limit:
+            raise RuntimeError(f"unexpected primary response on {path} after {elapsed:.3f}s")
+        timings[path] = round(elapsed * 1000)
+    return timings
 
 
 def standby_config(original: bytes, port: int, marker: str) -> bytes:
