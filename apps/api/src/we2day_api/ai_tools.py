@@ -31,6 +31,7 @@ from we2day_api.ai_place_policy import (
     norm,
     refinement,
     source_kind,
+    station_area,
     station_points,
 )
 from we2day_api.places import fetch_places, straight_line_m
@@ -390,7 +391,6 @@ class ToolSession:
         self.repeated_refs = set()
         self.refinements = 0
         self.preference_refs = set()
-        self.preference = ""
         self.retry_area = ""
         self.search_labels = {}
         self.weather: list[WeatherSummary] = []
@@ -499,6 +499,13 @@ class ToolSession:
             ),
         )
 
+    def note_preference(self, candidate, item):
+        term = norm(self.policy.preference)
+        if len(term) >= 2 and any(
+            term in norm(field) for field in (item.title, item.category, item.description)
+        ):
+            self.preference_refs.add(candidate.ref)
+
     def recover_search(self, args, rows):
         """Keep one logical result per goal and reserve a first read for every goal."""
         policy = self.policy
@@ -511,7 +518,7 @@ class ToolSession:
             or not args.area
         ):
             return []
-        station = re.fullmatch(r"(?:[가-힣]{2,8} )?[가-힣A-Za-z0-9]{1,20}역", args.area)
+        station = station_area(args.area)
         # When every result contradicts a hard constraint, do not recycle
         # those results as hints. A genuinely empty page may still be retried.
         if rows and not any(policy.eligible(i, args, check_area=not station) for i in rows):
@@ -852,13 +859,7 @@ class ToolSession:
                         if not direct and candidate.ref not in self.fresh_refs:
                             candidate.match = "related"
                         self.fresh_refs.add(candidate.ref)
-                        if (
-                            self.preference
-                            and len(norm(self.preference)) >= 2
-                            and norm(self.preference)
-                            in norm(item.title + " " + item.category + " " + item.description)
-                        ):
-                            self.preference_refs.add(candidate.ref)
+                        self.note_preference(candidate, item)
                         actual = source_kind(item.category)
                         self.candidate_kinds[candidate.ref] = (
                             actual if actual != "any" else args.kind
@@ -887,6 +888,7 @@ class ToolSession:
                             if distance is not None:
                                 self.distances[candidate.ref] = distance
                         self.fresh_refs.add(candidate.ref)
+                        self.note_preference(candidate, item)
                         self.candidate_kinds[candidate.ref] = args.kind
                         items.append(candidate.evidence() | {"match": "related"})
                 self.searches[query] = items

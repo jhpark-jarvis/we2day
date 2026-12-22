@@ -119,6 +119,13 @@ def candidate_reply(session, followup=""):
         heading = (
             "장소 정보에 요청한 표현이 있는 곳부터 보여드려요. 실제 이용 조건은 확인해 주세요."
         )
+    if all(c.ref in session.repeated_refs for c in candidates):
+        nearby = (
+            "역에서 직선거리 1.2km 이내이며 "
+            if session.distances and all(c.ref in session.distances for c in candidates)
+            else ""
+        )
+        heading = f"{nearby}두 검색에 모두 나온 후보예요. 요청한 세부 조건은 확인되지 않았어요."
     if session.resolution == "partial":
         # Candidate cards render the first line; keep partial success visible there too.
         missing = "·".join(
@@ -134,7 +141,13 @@ def candidate_reply(session, followup=""):
             else "요청한 조건 중 일부의 후보만 찾았어요."
         )
     rows = [
-        f"{i + 1}. {item.title}" + (f" — {item.address}" if item.address else "")
+        f"{i + 1}. {item.title}"
+        + (
+            f" (역에서 직선거리 약 {max(1, round(session.distances[item.ref]))}m)"
+            if item.ref in session.distances
+            else ""
+        )
+        + (f" — {item.address}" if item.address else "")
         for i, item in enumerate(representatives[:4])
     ]
     if failed:

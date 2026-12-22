@@ -33,7 +33,7 @@ from we2day_api.ai_relevance import enrich_candidates
 from we2day_api.ai_saved_schedule import ScheduleRead, read_schedule
 from we2day_api.ai_search_spec import SearchSpec, SearchTarget, anchor_key, broad_goal, place_name
 from we2day_api.ai_state import advance_context
-from we2day_api.ai_tool_runtime import execute_batch
+from we2day_api.ai_tool_runtime import execute_batch, prepare_place_reads
 from we2day_api.ai_tools import PlanningContext, StoredContext, ToolSession, check_course
 from we2day_api.ai_turn_contract import Delta, ReadTask, SearchTask, TurnPlan, uncertain_fields
 from we2day_api.ai_turn_selector import select_turn
@@ -811,10 +811,10 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
     replies, reports, extra_checks = [], [], []
     pending = None
 
-    async def execute(name, arguments):
+    async def execute(name, arguments, reader=io):
         calls = [{"function": {"name": name, "arguments": json.dumps(arguments)}}]
         with stats.span("tools"):
-            result = (await execute_batch(session, calls, io))[0]
+            result = (await execute_batch(session, calls, reader))[0]
             if any(r.get("status") == "failed" for r in session.reports):
                 raise HTTPException(503, "ai_tool_unavailable")
             return result
@@ -868,6 +868,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             )
         replies.append(QUESTIONS.get(plan.ask, "어떤 조건을 바꿀까요?"))
     elif tasks:
+        lookups = []
         approved_queries = []
         search_areas = set()
         for task in tasks:
@@ -926,30 +927,39 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 name_kind=task.kind,
                 search_only=plan.operation == "search",
             )
-            session.policy = PlacePolicy(
+            policy = PlacePolicy(
                 scope,
                 body.messages[-1].content,
                 queries=[(task.kind, retrieval, retrieval if qualifier else task.target)],
                 category_targets={(task.kind, task.target)} if category else (),
+                preference=qualifier,
                 unconfirmed_goal=bool(qualifier) or task.mode == "nearby",
                 allow_locality_candidates=True,
                 excluded=working.get("dialogue", {}).get("excluded_kinds", []),
                 rejected=working.get("dialogue", {}).get("rejected_places", []),
             )
-            session.preference = qualifier
             if budget.remaining() < 12:
                 session.extra_reads = 0
             approved_queries.append((task.kind, retrieval, task.target))
-            await execute(
-                "search_places",
-                {
-                    "mode": "category" if task.mode == "nearby" else task.mode,
-                    "name": exact,
-                    "query": retrieval,
-                    "kind": task.kind,
-                    "area": search_area,
-                },
+            lookups.append(
+                (
+                    policy,
+                    {
+                        "mode": "category" if task.mode == "nearby" else task.mode,
+                        "name": exact,
+                        "query": retrieval,
+                        "kind": task.kind,
+                        "area": search_area,
+                    },
+                )
             )
+        if not pending:
+            with stats.span("tools"):
+                reader = await prepare_place_reads(io, lookups, session.extra_reads)
+            for session.policy, arguments in lookups:
+                if budget.remaining() < 12:
+                    session.extra_reads = 0
+                await execute("search_places", arguments, reader)
         # A one-off search can have a different location from the planned date.
         # Keep the local search reference without silently moving the entire course.
         if not pending and len(search_areas) == 1 and not any(t.anchor_ref for t in tasks):

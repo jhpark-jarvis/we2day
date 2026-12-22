@@ -236,16 +236,67 @@ def region_goals(text, region):
     return [{"target": label, "kind": words[label], "area": region} for label in labels]
 
 
+PUBLIC_AREA = (
+    r"(?P<area>(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)"
+    r"(?:특별시|광역시|시|도)?\s+)?[가-힣]{1,8}(?:시|군|구|동|읍|면|역|(?<=[가-힣]{2})리))"
+)
+
+
+def ambiguous_area(area):
+    # An administrative suffix alone is not sufficient for a time or relative reference.
+    return (
+        relational_area(area)
+        or area.endswith(("지역", "친구"))
+        or bool(
+            re.fullmatch(
+                r"(?:(?:오전|오후)?(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|열한|열두)시|잠시|혹시|다시|동시|만[약일]이면)",
+                area,
+            )
+        )
+    )
+
+
+def explicit_place_search(text):
+    """Bind only complete, standalone candidate requests after model routing."""
+    if len(text) > 150:
+        return None
+    match = re.fullmatch(
+        PUBLIC_AREA + r"(?:\s*(?:근처|주변|인근|부근))?(?:에서|에)?\s+"
+        r"(?P<goal>[가-힣 ,]{1,50}?)(?:\s+후보(?:만|를)?)?\s+"
+        r"(?:찾아(?:봐)?|추천해|보여)\s*(?:줘요?|주세요)[.!]*",
+        text.strip(),
+    )
+    if not match or ambiguous_area(match["area"]):
+        return None
+    area, goal = match["area"], match["goal"].strip()
+    labels = {word: kind for kind, names in WORDS.items() for word in names}
+    if goal in labels:
+        tasks = [{"target": goal, "kind": labels[goal], "area": area}]
+    elif menu := re.fullmatch(r"([가-힣]{2,10} 음식) (?:먹을|파는) (?:식당|음식점)", goal):
+        # Keep the literal food constraint for both retrieval and evidence checks.
+        if re.search(r"말고|빼고|제외|아닌|없는|금지|보다|대신|다른|근처|주변", menu[1]):
+            return None
+        tasks = [{"target": menu[1], "qualifier": menu[1], "kind": "restaurant", "area": area}]
+    else:
+        if not re.fullmatch(r"[가-힣]+(?:과|와|이랑|랑|,)\s*[가-힣]+", goal):
+            return None
+        tasks = region_goals(f"{area} {goal}", area)
+        if len(tasks) != 2:
+            return None
+    return TurnPlan.model_validate(
+        {"act": "request", "operation": "search", "pending": "resolve", "searches": tasks}
+    )
+
+
 def category_contrast(text):
     """Bind a complete area + excluded category + requested category after search routing."""
     match = re.fullmatch(
-        r"(?P<area>(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)"
-        r"(?:특별시|광역시|시|도)?\s+)?[가-힣]{1,8}(?:시|군|구|동|읍|면|역))(?:\s*쪽)?에서\s+"
+        PUBLIC_AREA + r"(?:\s*쪽)?에서\s+"
         r"(?P<skip>[가-힣]{1,12}?)(?:은|는|을|를)?\s*(?:말고|빼고|제외하고)\s+"
         r"(?P<want>[가-힣]{1,12}?)(?:만|을|를)?\s*(?:찾아(?:봐)?|추천해|보여)\s*(?:줘요?|주세요)[.!]*",
         text.strip(),
     )
-    if not match or len(text) > 200 or relational_area(match["area"]):
+    if not match or len(text) > 200 or ambiguous_area(match["area"]):
         return None
     area, skip, want = match["area"], match["skip"], match["want"]
     # Only entire category labels qualify. Unknown names, conflicting synonyms and
@@ -386,7 +437,17 @@ def ready_route(route, body, context, today, proposal=None):
     if route.kind == "search" and not (
         body.selected_places or body.chosen_places or body.brief or route.continuation
     ):
-        return category_contrast(latest)
+        if contrast := category_contrast(latest):
+            return contrast
+        if not (
+            proposal
+            or context.get("requirements")
+            or context.get("place_search")
+            or (context.get("turn_engine") or {}).get("pending")
+            or (context.get("dialogue") or {}).get("pending")
+        ):
+            return explicit_place_search(latest)
+        return None
     if route.kind == "date":
         parsed, question = date_value(latest, today)
         if parsed and not question:

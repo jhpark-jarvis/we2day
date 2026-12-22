@@ -170,12 +170,13 @@ def area_matches(area, address):
 
 
 def city_matches_search_area(area, address):
-    """A city is a minimum boundary for showing unconfirmed neighborhood results."""
+    """Allow informal aliases but never broaden a specified district to the whole city."""
     city, separator, locality = area.strip().partition(" ")
     words = plain(address).split()
     return bool(
         separator
         and locality
+        and not locality.endswith(("시", "군", "구", "동", "읍", "리"))
         and words
         and re.fullmatch(re.escape(city) + r"(?:특별시|광역시|특별자치시|시)", words[0])
     )
@@ -273,6 +274,31 @@ def search_locality(area):
     )
 
 
+def station_area(area):
+    return bool(re.fullmatch(r"(?:[가-힣]{2,8} )?[가-힣A-Za-z0-9]{1,20}역", area))
+
+
+def denied_evidence(item, phrase):
+    """A literal denial cannot count as a match, even across two result pages."""
+    if not phrase:
+        return False
+    text = plain(item.description).casefold()
+    if not text:
+        return False
+    terms = {norm(phrase), *(norm(word) for word in phrase.split())}
+    # Do not erase punctuation or join adjacent fields across sentence boundaries.
+    return any(
+        re.search(
+            re.escape(term) + r"\s*(?:은|는|이|가|을|를|:)?\s*"
+            r"(?:(?:이용|사용|제공|판매|운영|지원)\s*)?"
+            r"(?:없|불가|미제공|미지원|금지|안\s*(?:됨|돼|됩|함|해)|하지\s*않)",
+            text,
+        )
+        for term in terms
+        if len(term) >= 2
+    )
+
+
 def station_points(area, rows):
     """Only an explicit station identity can establish a geographic reference."""
     city, _, station = area.rpartition(" ")
@@ -317,6 +343,7 @@ class PlacePolicy:
         rejected=(),
         excluded=(),
         keyword="",
+        preference="",
         queries=(),
         category_targets=(),
         unconfirmed_goal=False,
@@ -328,6 +355,7 @@ class PlacePolicy:
         self.rejected = {norm(name) for name in rejected}
         self.excluded = set(excluded)
         self.keyword = keyword
+        self.preference = preference
         self.queries = list(queries)
         self.category_targets = set(category_targets)
         self.unconfirmed_goal = unconfirmed_goal
@@ -419,6 +447,23 @@ class PlacePolicy:
             return False
         if args.kind != "any" and actual not in {args.kind, "any"}:
             return False
+        # Station names in addresses (e.g. a branch name) do not establish proximity.
+        # Only recover_search can verify the reference and the candidate coordinates.
+        if (
+            check_area
+            and self.allow_locality_candidates
+            and args.mode == "category"
+            and station_area(args.area)
+        ):
+            return False
+        if denied_evidence(item, self.preference):
+            return False
+        if (
+            args.mode == "category"
+            and (matched := self.query_target(args))
+            and denied_evidence(item, matched[1])
+        ):
+            return False
         if args.mode == "exact_name":
             names = {norm(args.name)}
             if args.kind == "park":
@@ -454,10 +499,12 @@ class PlacePolicy:
                 and t not in {"파는", "있는", "하는"}
                 and norm(t) != norm(LABELS.get(args.kind, ""))
             ]
-            source = norm(title + category + item.description)
+            sources = [norm(field) for field in (title, category, item.description)]
             for term in terms:
                 forms = query_forms(term)
-                if not any(len(form) >= 2 and form in source for form in forms):
+                if not any(
+                    len(form) >= 2 and form in source for form in forms for source in sources
+                ):
                     return False
             if args.kind == "any" and not terms:
                 return False

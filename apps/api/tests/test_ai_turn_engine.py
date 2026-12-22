@@ -3240,10 +3240,17 @@ def test_alternating_edits_survive_history_window(monkeypatch, steps, tracking):
     assert changed.plan.budget == n * 10000
 
 
-def search_flow(monkeypatch, pages):
+def search_flow(monkeypatch, pages, *, requirements=BASE["requirements"]):
     from we2day_api.places import SearchResults
 
-    flow = EngineFlow(monkeypatch, {**BASE, "turn_engine": {"version": 1, "unverified_fields": []}})
+    flow = EngineFlow(
+        monkeypatch,
+        {
+            **BASE,
+            "requirements": requirements,
+            "turn_engine": {"version": 1, "unverified_fields": []},
+        },
+    )
 
     class Search:
         def __init__(self, *args):
@@ -3525,3 +3532,195 @@ def test_station_modifiers_do_not_change_the_lookup_key(monkeypatch, area):
     assert flow.queries == ["가상역 서점", "가상역"]
     assert result.context.place_search["area"] == "가상역"
     assert len(result.candidates) == 1 and result.candidates[0].match == "related"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("예시동 카페 후보만 찾아줘.", ["예시동 카페"]),
+        ("서울 예시구 서점과 카페 후보를 보여 주세요", ["서울 예시구 서점", "서울 예시구 카페"]),
+        (
+            "예시역 근처에서 채식 음식 먹을 식당 후보만 찾아줘",
+            ["예시역 채식 음식", "예시역", "예시역 채식 식당"],
+        ),
+    ],
+)
+def test_complete_search_only_needs_model_route(monkeypatch, text, expected):
+    def item(title, category):
+        return dict(
+            title=title, category=category, address="서울 예시구 예시동", mapx="127", mapy="37.5"
+        )
+
+    pages = {q: [item(q.split()[-1], q.split()[-1])] for q in expected}
+    if "예시역" in expected:
+        pages["예시역"] = [item("예시역", "전철")]
+        pages[expected[0]] = pages[expected[-1]] = [item("가상 식당", "음식점")]
+    flow = search_flow(monkeypatch, pages, requirements="")
+    result = asyncio.run(
+        flow.turn(text, search_decision(dict(target="카페", kind="cafe", area="예시동")))
+    )
+    assert flow.stats[-1]["model_calls"] == 1
+    assert flow.queries == expected
+    assert result.candidates and not result.plan
+    if "예시역" in expected:
+        assert "확인되지" in result.reply and "직선거리" in result.reply
+        assert result.candidates[0].match == "related"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "지금 있는 곳 근처 카페 후보만 찾아줘",
+        "우리 카페 후보만 찾아줘",
+        "혹시 서점 추천해줘",
+        "두시 카페 찾아줘",
+        "친구 집 근처 서점 후보만 찾아줘",
+        "예시동 조용한 카페 후보만 찾아줘",
+        "예시동 카페 말고 공원 후보만 찾아줘",
+        "예시구 서점과 카페 후보만 찾아줘. 6시까지",
+        "예시역에서 채식말고 음식 먹을 식당 후보만 찾아줘",
+        "예시역 카페 후보만 찾아줘. 코스에도 넣어줘",
+    ],
+)
+def test_partial_or_ambiguous_search_needs_full_arguments(text):
+    from we2day_api.ai_turn_routing import explicit_place_search
+
+    assert explicit_place_search(text) is None
+
+
+@pytest.mark.parametrize(
+    "term,denial",
+    [
+        ("테라스", "테라스 없음"),
+        ("반려동물", "반려동물 이용 불가"),
+        ("예약", "예약은 지원하지 않습니다"),
+    ],
+)
+def test_explicit_denial_is_not_preference_evidence(monkeypatch, term, denial):
+    pages = {
+        "성수동 카페": [
+            dict(title=title, address="서울 성수동", category="카페", description=desc)
+            for title, desc in [
+                ("부정", denial),
+                ("미상", "정보 없음"),
+                ("근거", term + " 가능. 주차 없음"),
+            ]
+        ]
+    }
+    flow = search_flow(monkeypatch, pages)
+    result = asyncio.run(
+        flow.turn(
+            f"성수동에서 {term} 있는 카페 찾아줘",
+            search_decision(dict(target="카페", kind="cafe", area="성수동", qualifier=term)),
+        )
+    )
+    assert [c.title for c in result.candidates] == ["근거", "미상"]
+    assert all(c.match == "related" for c in result.candidates)
+
+
+def test_repeated_menu_denial_is_not_a_recommendation(monkeypatch):
+    def row(description):
+        return dict(
+            title="가상식당", category="음식점", address="서울 성수동", description=description
+        )
+
+    flow = search_flow(
+        monkeypatch,
+        {
+            "성수동 냉면": [row("냉면 판매 안 해요"), row("다른 메뉴") | {"title": "두번째"}],
+            "성수동 냉면 식당": [row("식당"), row("냉면 없음") | {"title": "두번째"}],
+        },
+    )
+    result = asyncio.run(
+        flow.turn(
+            "성수동 냉면 찾아줘",
+            search_decision(dict(target="냉면", kind="restaurant", area="성수동")),
+        )
+    )
+    assert not result.candidates and not result.plan
+
+
+def test_independent_searches_overlap_but_keep_goal_order(monkeypatch):
+    from we2day_api.places import SearchResults
+
+    flow = EngineFlow(monkeypatch, BASE)
+
+    class BarrierIO:
+        def __init__(self, *args):
+            self.started = asyncio.Event()
+
+        async def perform(self, action):
+            flow.queries.append(action[1])
+            if action[1] == "성수동 서점":
+                await asyncio.wait_for(self.started.wait(), timeout=1)
+            else:
+                self.started.set()
+            name = action[1].split()[-1]
+            return SearchResults(items=[dict(title=name, category=name, address="서울 성수동")])
+
+    monkeypatch.setattr(ai_planner, "ToolIO", BarrierIO)
+    result = asyncio.run(
+        flow.turn(
+            "성수동 서점과 카페 찾아줘",
+            search_decision(
+                dict(target="서점", kind="bookstore", area="성수동"),
+                dict(target="카페", kind="cafe", area="성수동"),
+            ),
+        )
+    )
+    assert flow.queries == ["성수동 서점", "성수동 카페"]
+    assert [c.title for c in result.candidates] == ["서점", "카페"]
+
+
+def test_district_search_does_not_promote_a_different_district(monkeypatch):
+    flow = search_flow(
+        monkeypatch,
+        {
+            "서울 예시구 서점": [
+                dict(title="같은 도시", category="서점", address="서울특별시 다른구 예시로 1"),
+                dict(title="요청한 구", category="서점", address="서울특별시 예시구 예시로 2"),
+            ]
+        },
+        requirements="",
+    )
+    result = asyncio.run(
+        flow.turn(
+            "서울 예시구 서점 추천해줘",
+            search_decision(dict(target="서점", kind="bookstore", area="서울 예시구")),
+        )
+    )
+    assert flow.stats[-1]["model_calls"] == 1
+    assert [c.title for c in result.candidates] == ["요청한 구"]
+
+
+def test_station_text_cannot_override_distance_or_preference(monkeypatch):
+    def item(title, x, description):
+        return dict(
+            title=title,
+            address="가상역",
+            category="카페",
+            mapx=x,
+            mapy="37.5",
+            description=description,
+        )
+
+    flow = search_flow(
+        monkeypatch,
+        {
+            "가상역": [dict(title="가상역", category="철도역", mapx="127", mapy="37.5")],
+            "가상역 카페": [
+                item("거리 초과", "127.08", "테라스 있음"),
+                item("부정", "127.001", "테라스 없음"),
+                item("미확인", "127.002", "정보 없음"),
+                item("근거", "127.003", "테라스 가능"),
+            ],
+        },
+    )
+    result = asyncio.run(
+        flow.turn(
+            "가상역 근처 테라스 있는 카페 찾아줘",
+            search_decision(dict(target="카페", kind="cafe", area="가상역", qualifier="테라스")),
+        )
+    )
+    assert [c.title for c in result.candidates] == ["근거", "미확인"]
+    assert "직선거리 약" in result.reply and not result.plan

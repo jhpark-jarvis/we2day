@@ -6,7 +6,7 @@ import json
 from fastapi import HTTPException
 
 from we2day_api.ai_capabilities import BY_NAME, model_result
-from we2day_api.ai_place_policy import SearchArguments
+from we2day_api.ai_place_policy import SearchArguments, station_area
 from we2day_api.ai_runtime import bounded_response
 from we2day_api.ai_tools import weather_requests
 from we2day_api.places import parse_place_response, place_request
@@ -97,6 +97,55 @@ class ToolIO:
                 except StopIteration as done:
                     return done.value
             raise ValueError("Invalid internal I/O operation")
+
+
+class PreparedReads:
+    """Replay first-page reads in goal order, including any provider errors."""
+
+    def __init__(self, io, outcomes):
+        self.io, self.outcomes = io, outcomes
+
+    async def perform(self, action):
+        if action not in self.outcomes:
+            return await self.io.perform(action)
+        outcome = self.outcomes[action]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+async def prepare_place_reads(io, lookups, extra_reads):
+    """Overlap independent I/O only. Keep policies, refs and retries sequential."""
+    if not lookups or len(lookups) > 4:
+        return io
+    actions = {}
+    for policy, arguments in lookups:
+        # Only self-contained, authorized queries can be read ahead of reduction.
+        if not policy.scope.area:
+            return io
+        try:
+            args, denied = policy.prepare(arguments)
+        except ValueError:
+            return io
+        if denied:
+            return io
+        actions[("places", args.query)] = None
+        if (
+            len(lookups) == 1
+            and extra_reads
+            and not policy.excluded
+            and not policy.rejected
+            and args.mode == "category"
+            and policy.query_target(args) not in policy.category_targets
+            and station_area(args.area)
+        ):
+            # Reserve the same reference that recover_search would request. No
+            # speculative refinement or station read for ambiguous/multi-goal turns.
+            actions[("places", args.area)] = None
+    if len(actions) < 2:
+        return io
+    outcomes = await asyncio.gather(*(io.perform(a) for a in actions), return_exceptions=True)
+    return PreparedReads(io, dict(zip(actions, outcomes, strict=True)))
 
 
 async def execute_batch(session, calls, io):
