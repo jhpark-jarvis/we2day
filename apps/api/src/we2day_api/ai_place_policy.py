@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from we2day_api.places import SearchInput
+from we2day_api.places import SearchInput, straight_line_m
 
 Kind = Literal[
     "any",
@@ -266,6 +266,48 @@ def requested_scope(text, previous=None, chosen=()):
     return scope
 
 
+def search_locality(area):
+    """Search a named locality, not its relational suffix or the user's whole phrase."""
+    return re.sub(
+        r"(?<=[시군구동읍면역리])\s*(?:근처|주변|인근|주위|부근)(?:에(?:서)?)?$", "", area.strip()
+    )
+
+
+def station_points(area, rows):
+    """Only an explicit station identity can establish a geographic reference."""
+    city, _, station = area.rpartition(" ")
+    points = [
+        item.coordinates
+        for item in rows
+        if item.coordinates
+        and plain(item.title).split(" ", 1)[0] == station
+        and re.search(r"지하철|전철|철도역|기차역", plain(item.category))
+        and (not city or area_matches(city, item.address + " " + item.roadAddress))
+    ]
+    # Interchanges have several platforms. Disjoint namesakes are ambiguous.
+    if any(straight_line_m(a, b) > 600 for a in points for b in points):
+        return []
+    return points
+
+
+def refinement(args, target):
+    """Vary only a category noun. Never drop a user-specified constraint or area."""
+    if args.mode != "category" or args.kind not in LABELS or not args.area:
+        return ""
+    label = LABELS[args.kind]
+    alternate = {"카페": "커피", "서점": "책방", "식당": "음식점"}
+    if target == label:
+        term = alternate.get(label, "")
+    elif args.kind == "restaurant" and target.endswith(" 음식"):
+        term = target.removesuffix(" 음식") + " " + label
+    elif label not in target:
+        term = f"{target} {label}"
+    else:
+        term = ""
+    query = f"{args.area} {term}"
+    return query if term and len(query) <= 100 and norm(query) != norm(args.query) else ""
+
+
 class PlacePolicy:
     def __init__(
         self,
@@ -298,6 +340,7 @@ class PlacePolicy:
             return True
         return (
             self.allow_locality_candidates
+            and not args.area.endswith("역")
             and city_matches_search_area(args.area, item.roadAddress or item.address)
             and self.relevant(item, args, check_area=False)
         )

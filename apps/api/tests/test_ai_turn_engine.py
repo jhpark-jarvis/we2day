@@ -3238,3 +3238,290 @@ def test_alternating_edits_survive_history_window(monkeypatch, steps, tracking):
     assert [a.time for a in changed.plan.activities] == [clock, "17:00", "18:00"]
     assert [a.place for a in changed.plan.activities] == ["서울숲", "합성 전시장", "합성 식당"]
     assert changed.plan.budget == n * 10000
+
+
+def search_flow(monkeypatch, pages):
+    from we2day_api.places import SearchResults
+
+    flow = EngineFlow(monkeypatch, {**BASE, "turn_engine": {"version": 1, "unverified_fields": []}})
+
+    class Search:
+        def __init__(self, *args):
+            pass
+
+        async def perform(self, action):
+            assert action[0] == "places"
+            flow.queries.append(action[1])
+            result = pages[action[1]]
+            if isinstance(result, Exception):
+                raise result
+            return SearchResults(items=result)
+
+    monkeypatch.setattr(ai_planner, "ToolIO", Search)
+    return flow
+
+
+def search_decision(*tasks):
+    return decision(act="request", operation="search", pending="resolve", searches=list(tasks))
+
+
+def test_station_search_verifies_reference_and_orders_by_distance(monkeypatch):
+    def item(name, x, category="카페"):
+        return dict(
+            title=name, category=category, address="가상구 예시동", mapx=str(x), mapy="37.5"
+        )
+
+    pages = {
+        "가상역 카페": [
+            item("멀리", 127.011),
+            item("가까이", 127.001),
+            item("거리 초과", 127.05),
+            item("다른 업종", 127.002, "서점"),
+        ],
+        "가상역": [item("가상역 1호선", 127, "교통>지하철"), item("가상역앞", 127.04, "카페")],
+    }
+    flow = search_flow(monkeypatch, pages)
+    result = asyncio.run(
+        flow.turn(
+            "가상역 카페 찾아줘", search_decision(dict(target="카페", kind="cafe", area="가상역"))
+        )
+    )
+    assert [(c.title, c.match) for c in result.candidates] == [
+        ("가까이", "related"),
+        ("멀리", "related"),
+    ]
+    assert not result.plan and "직선거리" in result.reply and "확인" in result.reply
+    assert result.context.place_search["area"] == "가상역" and result.context.region == "성수동"
+    assert flow.queries == list(pages)
+
+
+def test_namesake_stations_cannot_establish_a_locality(monkeypatch):
+    pages = {
+        "가상역 카페": [dict(title="카페", category="카페", mapx="127", mapy="37.5")],
+        "가상역": [
+            dict(title="가상역", category="전철", mapx=x, mapy="37.5") for x in ("127", "128")
+        ],
+    }
+    flow = search_flow(monkeypatch, pages)
+    result = asyncio.run(
+        flow.turn(
+            "가상역 카페 찾아줘", search_decision(dict(target="카페", kind="cafe", area="가상역"))
+        )
+    )
+    assert not result.candidates and not result.plan
+    assert "직선거리" not in result.reply
+
+
+def test_repeated_keyword_hits_are_options_only_and_respect_identity(monkeypatch):
+    def item(title, address="서울 성수동 1"):
+        return dict(title=title, category="음식점>한식", address=address)
+
+    pages = {
+        "성수동 콩국수": [item("재등장"), item("다른 지점"), item("한 번")],
+        "성수동 콩국수 식당": [item("다른 지점", "서울 성수동 2"), item("재등장"), item("신규")],
+    }
+    flow = search_flow(monkeypatch, pages)
+    result = asyncio.run(
+        flow.turn(
+            "성수동 콩국수 찾아줘",
+            search_decision(dict(target="콩국수", kind="restaurant", area="성수동")),
+        )
+    )
+    assert [(c.title, c.match) for c in result.candidates] == [("재등장", "related")]
+    assert "확인 필요" in result.reply and not result.plan
+    assert flow.queries == list(pages)
+
+
+def test_empty_search_keeps_goal_for_one_area_correction(monkeypatch):
+    from dialogue_evaluation import grade
+
+    flow = search_flow(
+        monkeypatch,
+        {
+            "성수동 서점": [],
+            "성수동 책방": [],
+            "연남동 서점": [dict(title="책방", category="서점", address="서울 연남동 2")],
+        },
+    )
+    answer = asyncio.run(
+        flow.turn(
+            "성수동 서점 찾아줘",
+            search_decision(dict(target="서점", kind="bookstore", area="성수동")),
+        )
+    )
+    assert "서점" in answer.reply and "성수동" in answer.reply
+    assert grade(
+        {}, {"expect": {"candidates_or_clarification": True}}, answer.model_dump(), ["places"], None
+    ) == ["search_without_candidates"]
+    assert grade({}, {"expect": {"recovery": True}}, answer.model_dump(), ["places"], None) == []
+    resumed = asyncio.run(
+        flow.turn(
+            "연남동",
+            dict(
+                act="slot_answer",
+                operation="resume",
+                delta=dict(region="연남동", evidence="연남동"),
+            ),
+        )
+    )
+    assert [c.title for c in resumed.candidates] == ["책방"]
+    assert flow.queries == ["성수동 서점", "성수동 책방", "연남동 서점"]
+    assert resumed.context.dialogue.pending is None
+
+
+def test_partial_result_names_missing_goal_and_preserves_search_budget(monkeypatch):
+    flow = search_flow(
+        monkeypatch,
+        {
+            "성수동 서점": [],
+            "성수동 책방": [],
+            "성수동 공원": [],
+            "성수동 카페": [dict(title="예시", category="카페", address="성수동")],
+        },
+    )
+    result = asyncio.run(
+        flow.turn(
+            "성수동 서점 공원 카페 찾아줘",
+            search_decision(*[dict(target=t, area="성수동") for t in ["서점", "공원", "카페"]]),
+        )
+    )
+    assert len(flow.queries) == 4 and len(result.candidates) == 1
+    assert "서점" in result.reply.splitlines()[0] and "공원" in result.reply.splitlines()[0]
+    assert result.context.control["outcome"] == "partial"
+
+
+def test_failed_provider_does_not_trigger_a_second_read(monkeypatch):
+    flow = search_flow(monkeypatch, {"성수동 카페": HTTPException(503, "tool_unavailable")})
+    with pytest.raises(HTTPException):
+        asyncio.run(
+            flow.turn("성수동 카페 찾아줘", search_decision(dict(target="카페", area="성수동")))
+        )
+    assert flow.queries == ["성수동 카페"]
+
+
+def test_mixed_edit_receipt_and_followup_keep_other_fields(monkeypatch):
+    flow = EngineFlow(monkeypatch, BASE, PROPOSAL)
+    route = decision(act="request", operation="edit")
+    first = asyncio.run(
+        flow.turn("예산은 7만 원으로, 이동 수단은 도보로 해 줘. 장소와 시간은 그대로.", route)
+    )
+    assert "70,000원" in first.reply and "도보" in first.reply
+    second = asyncio.run(flow.turn("그대로 두고 두 번째 활동 시간만 오후 6시로 옮겨 줘.", route))
+    assert "16:00 → 18:00" in second.reply
+    assert len(flow.models) == 2 and not flow.queries
+    expected = PlanContent.model_validate(PROPOSAL)
+    expected.budget, expected.transport = 70000, "도보"
+    expected.activities[1].time = "18:00"
+    assert second.plan == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "예산은 5만원으로, 이동수단은 도보로 하지 마",
+        "예산은 그대로 두고 예산은 5만원으로, 이동수단은 도보로 해줘",
+        "예산은 7만원으로, 이동은 도보로 바꾸고 카페도 찾아줘",
+        "시간은 그대로 두고 두 번째만 16:20으로 옮겨줘",
+        "예산 5만원, 예산 7만원",
+    ],
+)
+def test_conflicting_edits_require_full_validation(text):
+    from we2day_api.ai_turn_routing import explicit_edit
+
+    assert explicit_edit(text, PlanContent.model_validate(PROPOSAL)) is None
+
+
+def test_preference_evidence_affects_order_without_verifying_conditions(monkeypatch):
+    flow = search_flow(
+        monkeypatch,
+        {
+            "성수동 카페": [
+                dict(title=title, category="카페", address="성수동 1")
+                for title in ["가상 카페", "테라스 카페", "예시 카페"]
+            ]
+        },
+    )
+    result = asyncio.run(
+        flow.turn(
+            "성수동에 테라스 있는 카페만 찾아줘",
+            search_decision(dict(target="카페", kind="cafe", area="성수동", qualifier="테라스")),
+        )
+    )
+    assert [c.title for c in result.candidates] == ["테라스 카페", "가상 카페", "예시 카페"]
+    assert all(c.match == "related" for c in result.candidates)
+    assert not result.plan and "확인" in result.reply
+
+
+def test_exact_venue_is_not_replaced_by_category_or_station_search(monkeypatch):
+    flow = search_flow(monkeypatch, {"가상책방": []})
+    answer = asyncio.run(
+        flow.turn(
+            "성수동 가상책방 찾아줘",
+            search_decision(
+                dict(target="가상책방", kind="bookstore", area="성수동", mode="exact_name")
+            ),
+        )
+    )
+    assert not answer.candidates and not answer.plan
+    assert flow.queries == ["가상책방"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"delta": {"clear": ["activities"], "evidence": "그거 빼줘"}},
+        {"delta": {"clear": ["region", "budget"], "evidence": "그거 빼줘"}},
+        {"activity_edits": [{"ref": "activity_1", "operation": "delete"}]},
+        {"activity_edits": [{"ref": "activity_2", "clear": ["place"]}]},
+        {"preparation": []},
+    ],
+)
+def test_ambiguous_removal_cannot_be_authorized_by_the_edit_route(monkeypatch, patch):
+    flow = EngineFlow(monkeypatch, BASE, PROPOSAL)
+    answer = asyncio.run(
+        flow.turn("그거 빼줘.", decision(act="request", operation="edit", **patch))
+    )
+    assert answer.plan is None and "어떤" in answer.reply
+    assert not flow.queries
+    assert all(getattr(answer.context, k) == v for k, v in BASE.items())
+
+
+@pytest.mark.parametrize("category", [True, False])
+def test_literal_request_survives_category_hint(monkeypatch, category):
+    flow = search_flow(monkeypatch, {"성수동 채식 음식": [], "성수동 채식 식당": []})
+    answer = asyncio.run(
+        flow.turn(
+            "성수동에서 채식 음식 먹을 식당 찾아줘",
+            search_decision(
+                dict(
+                    target="채식 음식",
+                    kind="restaurant",
+                    area="성수동",
+                    category_retrieval=category,
+                )
+            ),
+        )
+    )
+    assert flow.queries == ["성수동 채식 음식", "성수동 채식 식당"]
+    assert not answer.candidates and not answer.plan
+
+
+@pytest.mark.parametrize("area", ["가상역 근처", "가상역주변", "가상역 부근에서", "가상역 인근"])
+def test_station_modifiers_do_not_change_the_lookup_key(monkeypatch, area):
+    flow = search_flow(
+        monkeypatch,
+        {
+            "가상역 서점": [
+                dict(title="책방", category="서점", address="가상동", mapx="127", mapy="37.5")
+            ],
+            "가상역": [dict(title="가상역", category="전철", mapx="127", mapy="37.5")],
+        },
+    )
+    result = asyncio.run(
+        flow.turn(
+            f"{area} 서점 찾아줘", search_decision(dict(target="서점", kind="bookstore", area=area))
+        )
+    )
+    assert flow.queries == ["가상역 서점", "가상역"]
+    assert result.context.place_search["area"] == "가상역"
+    assert len(result.candidates) == 1 and result.candidates[0].match == "related"

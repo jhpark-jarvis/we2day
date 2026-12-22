@@ -26,6 +26,7 @@ from we2day_api.ai_place_policy import (
     kinds,
     norm,
     relational_area,
+    search_locality,
 )
 from we2day_api.ai_read_answers import join_replies, selected_reply, weather_reply
 from we2day_api.ai_relevance import enrich_candidates
@@ -34,7 +35,7 @@ from we2day_api.ai_search_spec import SearchSpec, SearchTarget, anchor_key, broa
 from we2day_api.ai_state import advance_context
 from we2day_api.ai_tool_runtime import execute_batch
 from we2day_api.ai_tools import PlanningContext, StoredContext, ToolSession, check_course
-from we2day_api.ai_turn_contract import Delta, ReadTask, SearchTask, uncertain_fields
+from we2day_api.ai_turn_contract import Delta, ReadTask, SearchTask, TurnPlan, uncertain_fields
 from we2day_api.ai_turn_selector import select_turn
 from we2day_api.plans import Activity, PlanContent
 
@@ -326,6 +327,71 @@ def edit_proposal(proposal, plan, values):
     return PlanContent.model_validate(result.model_dump())
 
 
+def edit_receipt(before, values, proposal, result, plan):
+    """Report applied values, never a model prediction about a proposed patch."""
+    changes = []
+    labels = {
+        "date": "날짜",
+        "budget": "예산",
+        "transport": "이동",
+        "region": "지역",
+        "start_time": "시작",
+        "end_time": "종료",
+        "activities": "활동",
+        "requirements": "요청 조건",
+    }
+    window = (before.get("intake") or {}).get("data") or {}
+    for key, label in labels.items():
+        if key not in values:
+            continue
+        value = values[key]
+        old = before.get(key, window.get(key))
+        if value == old and (
+            not result or getattr(proposal, key, value) == getattr(result, key, value)
+        ):
+            continue
+        if key == "budget" and value is not None:
+            value = f"{value:,}원"
+        elif key in {"activities", "requirements"}:
+            value = "변경" if value else "해제"
+        if key == "date" and result and not value:
+            changes.append("날짜 조건 해제(초안 날짜 유지)")
+        else:
+            changes.append(f"{label} {value or '해제'}")
+    if result:
+        if result.title != proposal.title:
+            changes.append("코스 제목 변경")
+        if result.preparation != proposal.preparation:
+            changes.append("준비물 변경")
+        removed = set()
+        for patch in sorted(plan.activity_edits, key=lambda p: int(p.ref.split("_")[1])):
+            number = int(patch.ref.split("_")[1])
+            if patch.operation == "delete":
+                changes.append(f"{number}번째 활동 삭제")
+                removed.add(number)
+            elif patch.operation == "swap":
+                changes.append(f"{number}번째와 {patch.swap_with.split('_')[1]}번째 순서 교환")
+            elif patch.operation == "move":
+                changes.append(f"{number}번째 활동 → {patch.to_index + 1}번째")
+        if not any(p.operation in {"move", "swap"} for p in plan.activity_edits):
+            retained = [(i, a) for i, a in enumerate(proposal.activities, 1) if i not in removed]
+            for (i, old), new in zip(retained, result.activities, strict=True):
+                if old.time != new.time:
+                    changes.append(f"{i}번째 시간 {old.time or '미정'} → {new.time or '미정'}")
+                if old.cost != new.cost:
+                    cost = f"{new.cost:,}원" if new.cost is not None else "해제"
+                    changes.append(f"{i}번째 비용 {cost}")
+                if old.title != new.title:
+                    changes.append(f"{i}번째 활동명 변경")
+                if (old.place, old.map_url) != (new.place, new.map_url):
+                    changes.append(f"{i}번째 장소 변경")
+    if plan.preferences.changed:
+        changes.append("검색 제외 조건 변경")
+    if not changes:
+        return "이미 같은 조건이라 변경된 항목이 없어요."
+    return " · ".join(changes) + "\n나머지 조건은 그대로예요."
+
+
 def project(
     before,
     plan,
@@ -408,6 +474,54 @@ def project(
     return StoredContext.model_validate(advance_context(result, version))
 
 
+def missing_removal_target(plan, latest, before, proposal):
+    """An extracted clear/delete effect still needs a target in the user's words."""
+    fields = {
+        "budget": ("예산", "비용", "금액"),
+        "transport": ("교통", "이동", "차량"),
+        "region": ("지역", "동네", "위치"),
+        "date": ("날짜", "일자", "며칠"),
+        "activities": ("활동", "할일", "목록", "코스"),
+        "requirements": ("조건", "취향", "요청사항"),
+        "start_time": ("시작", "출발", "시간대"),
+        "end_time": ("종료", "마감", "시간대"),
+    }
+    text = norm(latest)
+    for key in plan.delta.clear:
+        if any(word in text for word in fields.get(key, ())):
+            continue
+        old = before.get(key)
+        if isinstance(old, list):
+            # Naming one of several goals cannot authorize clearing all.
+            if old and all(norm(label) and norm(label) in text for label in old):
+                continue
+        elif old and len(norm(str(old))) >= 2 and norm(str(old)) in text:
+            continue
+        return True
+    if plan.preparation == [] and "준비" not in text and "챙길" not in text:
+        return True
+    if proposal:
+        indices, invalid = reference_indices(latest, len(proposal.activities))
+        for patch in plan.activity_edits:
+            if patch.operation != "delete" and not patch.clear:
+                continue
+            index = int(patch.ref.split("_")[1]) - 1
+            if not 0 <= index < len(proposal.activities):
+                continue  # Rejected by validate_effects.
+            if not invalid and index in indices:
+                continue
+            activity = proposal.activities[index]
+            if not any(
+                len(norm(name)) >= 2
+                and norm(name) in text
+                and sum(norm(name) in (norm(a.title), norm(a.place)) for a in proposal.activities)
+                == 1
+                for name in (activity.title, activity.place)
+            ):
+                return True
+    return False
+
+
 def compile_turn(plan, body, before, proposal, today):
     if plan.operation == "clarify" and plan.ask == "target" and not plan.target_ref:
         # Unknown target cannot authorize a destructive condition change.
@@ -444,6 +558,14 @@ def compile_turn(plan, body, before, proposal, today):
     for weather in plan.weather:
         weather.date = weather.forecast_day(latest, today)
     plan = bind_continuation(plan, before, body, proposal)
+    if not body.brief and missing_removal_target(plan, latest, before, proposal):
+        # Do not apply even the other parts of an ambiguous compound change.
+        return TurnPlan(
+            act="information",
+            operation="answer",
+            pending="preserve",
+            reply="어떤 항목을 뺄까요? 조건 이름이나 활동 번호를 알려주세요.",
+        )
     if plan.operation == "edit" and plan.searches:
         raise ValueError("Edit searches require a pending search task")
     if plan.operation == "plan" and not (
@@ -667,6 +789,11 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         else None
     )
     session = ToolSession(settings, store, body.selected_places, body.chosen_places, PlacePolicy())
+    # Spend spare reads only after reserving one for every requested goal.
+    if tasks and not (
+        body.selected_places or body.chosen_places or any(t.anchor_ref for t in tasks)
+    ):
+        session.extra_reads = 4 - len(tasks)
     session.previous_plan = proposal
     session.operation = plan.operation
     session.allowed_tools = {"lookup_selected_places", "get_weather", "search_places"}
@@ -742,6 +869,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         replies.append(QUESTIONS.get(plan.ask, "어떤 조건을 바꿀까요?"))
     elif tasks:
         approved_queries = []
+        search_areas = set()
         for task in tasks:
             anchors = [
                 c
@@ -779,6 +907,9 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 }
                 replies.append(QUESTIONS["region"])
                 break
+            if not task.anchor_ref and task.mode != "exact_name":
+                search_area = search_locality(search_area)
+            search_areas.add(search_area)
             exact = task.target if task.mode == "exact_name" else ""
             # An optional broad category must not erase a literal menu/service goal.
             category = task.category_retrieval and broad_goal(task.target)
@@ -787,11 +918,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 if task.category_retrieval and not category and not generic_name(task.target)
                 else ""
             )
-            retrieval = (
-                LABELS[task.kind]
-                if category or (qualifier and not task.qualifier and task.kind in LABELS)
-                else task.target
-            )
+            retrieval = LABELS[task.kind] if category else task.target
             scope = SearchScope(
                 area=search_area,
                 kinds=[task.kind] if task.kind != "any" else [],
@@ -809,6 +936,9 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 excluded=working.get("dialogue", {}).get("excluded_kinds", []),
                 rejected=working.get("dialogue", {}).get("rejected_places", []),
             )
+            session.preference = qualifier
+            if budget.remaining() < 12:
+                session.extra_reads = 0
             approved_queries.append((task.kind, retrieval, task.target))
             await execute(
                 "search_places",
@@ -820,6 +950,10 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                     "area": search_area,
                 },
             )
+        # A one-off search can have a different location from the planned date.
+        # Keep the local search reference without silently moving the entire course.
+        if not pending and len(search_areas) == 1 and not any(t.anchor_ref for t in tasks):
+            spec.area = next(iter(search_areas))
         # Display all executed targets; per-search policy already filtered each candidate.
         scope = SearchScope(
             area=area,
@@ -853,8 +987,25 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 # Unexamined provider results are not a verified empty search.
                 # Preserve the request/state and expose the existing retry flow.
                 raise HTTPException(502, "ai_selection_failed")
-        if not pending and plan.operation == "search":
-            replies.append(candidate_reply(session))
+        if not pending:
+            if any(session.searches.values()) and not all(session.searches.values()):
+                session.resolution = "partial"
+            if plan.operation == "search":
+                if (
+                    not any(session.searches.values())
+                    and session.searches
+                    and plan.act != "slot_answer"
+                    and len(search_areas) == 1
+                    and not (body.selected_places or body.chosen_places)
+                    and all(not t.anchor_ref and t.mode == "category" for t in tasks)
+                ):
+                    pending = {
+                        "field": "region",
+                        "resume": "search",
+                        "searches": [t.model_dump() for t in tasks],
+                    }
+                    session.retry_area = spec.area
+                replies.append(candidate_reply(session))
     for query in plan.weather:
         result = (
             await execute_batch(
@@ -907,13 +1058,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         replacement = (
             edit_proposal(proposal, plan, values) if proposal and not preference_only else None
         )
-        replies.append(
-            "검색에서 제외할 장소와 업종을 반영했어요."
-            if preference_only
-            else "요청한 항목만 코스 초안에 반영했어요."
-            if proposal
-            else "요청한 조건을 반영했어요."
-        )
+        replies.append(edit_receipt(before, values, proposal, replacement, plan))
     elif plan.operation == "plan" and not pending:
         if not working.get("date"):
             pending = {

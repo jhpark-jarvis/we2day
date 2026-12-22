@@ -82,6 +82,15 @@ def candidate_reply(session, followup=""):
             return "장소 검색을 완료하지 못했어요. 잠시 후 다시 시도해 주세요."
         if not session.searches:
             return "아직 실제 장소를 검색하지 못했어요. 검색할 지역이나 장소를 알려주세요."
+        goals = "·".join(dict.fromkeys(session.search_labels.values()))
+        if area := session.retry_area:
+            reason = "검색어를 바꿔 다시 찾아봤지만 " if session.refinements else ""
+            return (
+                f"{reason}{area}에서 ‘{goals}’ 후보를 찾지 못했어요. "
+                "근처 다른 동네나 역 이름만 알려주시면 같은 조건으로 다시 찾을게요."
+            )
+        if goals:
+            return f"‘{goals}’에 맞는 장소를 찾지 못했어요. 상호나 검색 범위를 바꿔 주세요."
         return "조건에 맞는 장소를 확인하지 못했어요. 정확한 이름이나 지역을 알려주세요."
     # One representative per requested kind in the saved human reply. The complete
     # ephemeral candidate list remains a separate response, never a stored cache.
@@ -102,9 +111,28 @@ def candidate_reply(session, followup=""):
         heading = (
             f"‘{session.policy.keyword}’ 검색 후보예요. 실제 메뉴·시설은 지도에서 확인해 주세요."
         )
+    if session.distances and all(c.ref in session.distances for c in candidates):
+        heading = "역에서 직선거리 1.2km 이내 후보예요. 실제 이동 거리와 이용 조건은 확인해 주세요."
+    elif session.refinements and all(c.match == "related" for c in candidates):
+        heading = "같은 지역에서 검색어를 바꿔 찾은 후보예요. 이용 조건을 확인해 주세요."
+    elif candidates[0].ref in session.preference_refs:
+        heading = (
+            "장소 정보에 요청한 표현이 있는 곳부터 보여드려요. 실제 이용 조건은 확인해 주세요."
+        )
     if session.resolution == "partial":
         # Candidate cards render the first line; keep partial success visible there too.
-        heading = "요청한 조건 중 일부의 후보만 찾았어요."
+        missing = "·".join(
+            dict.fromkeys(
+                session.search_labels[q]
+                for q, items in session.searches.items()
+                if not items and q in session.search_labels
+            )
+        )
+        heading = (
+            f"일부 후보만 찾았어요. ‘{missing}’은 조건에 맞는 곳이 없었어요."
+            if missing
+            else "요청한 조건 중 일부의 후보만 찾았어요."
+        )
     rows = [
         f"{i + 1}. {item.title}" + (f" — {item.address}" if item.address else "")
         for i, item in enumerate(representatives[:4])

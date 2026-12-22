@@ -240,9 +240,9 @@ def category_contrast(text):
     """Bind a complete area + excluded category + requested category after search routing."""
     match = re.fullmatch(
         r"(?P<area>(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)"
-        r"(?:특별시|광역시|시|도)?\s+)?[가-힣]{1,8}(?:시|군|구|동|읍|면|역))에서\s+"
+        r"(?:특별시|광역시|시|도)?\s+)?[가-힣]{1,8}(?:시|군|구|동|읍|면|역))(?:\s*쪽)?에서\s+"
         r"(?P<skip>[가-힣]{1,12}?)(?:은|는|을|를)?\s*(?:말고|빼고|제외하고)\s+"
-        r"(?P<want>[가-힣]{1,12}?)(?:만|을|를)?\s*(?:찾아|추천해|보여)\s*(?:줘요?|주세요)[.!]*",
+        r"(?P<want>[가-힣]{1,12}?)(?:만|을|를)?\s*(?:찾아(?:봐)?|추천해|보여)\s*(?:줘요?|주세요)[.!]*",
         text.strip(),
     )
     if not match or len(text) > 200 or relational_area(match["area"]):
@@ -262,6 +262,63 @@ def category_contrast(text):
             "preferences": {"exclude_kinds": [labels[skip]], "evidence": text},
             "searches": [{"target": want, "kind": labels[want], "area": area}],
         }
+    )
+
+
+def explicit_edit(text, proposal):
+    """Bind complete, affirmative assignments after the model has chosen edit."""
+    if len(text) > 300 or "?" in text:
+        return None
+    # Preserve instructions may surround assignments. Never remove an ordinal,
+    # a correction or a negation to make an otherwise ambiguous command fit.
+    core = re.sub(
+        r"^(?:(?:장소|시간|이동수단|예산)(?:이랑|와|과|랑)?\s*){0,2}(?:은|는)?\s*"
+        r"그대로\s*(?:두고|유지하고)\s*,?\s*",
+        "",
+        text.strip(),
+    )
+    preserved = text.strip()[: len(text.strip()) - len(core)]
+    if "시간" not in preserved and (clock := activity_clock_edit(core, proposal)):
+        return clock
+    core, keep_time = re.subn(r"[.!]\s*장소(?:랑|와)\s*시간은\s*그대로[.! ]*$", "", core)
+    parts = re.split(r"[,，](?!\d)|\s+그리고\s+|(?<=으로)\s+(?=이동|예산)", core)
+    if not 2 <= len(parts) <= 4:
+        return None
+    delta, edits = {}, []
+    for clause in parts:
+        part = re.sub(
+            r"\s*(?:해|바꿔|변경해|설정해|수정해)\s*(?:줘요?|주세요)[.! ]*$", "", clause.strip()
+        )
+        money = re.fullmatch(
+            r"예산(?:은|을|만)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\s*만)?\s*원)(?:으?로)?", part
+        )
+        mode = re.fullmatch(
+            r"이동(?:\s*수단)?(?:은|을|만)?\s*(자동차|도보|대중교통)(?:으?로)?", part
+        )
+        if money and "budget" not in delta:
+            value = quoted_money(money[1])
+            if value is None or value > 1_000_000_000:
+                return None
+            delta["budget"] = value
+        elif mode and "transport" not in delta:
+            delta["transport"] = mode[1]
+        elif patch := activity_clock_edit(clause.strip(), proposal):
+            edits.extend(patch.activity_edits)
+        else:
+            return None
+    if (
+        not delta
+        or ("예산" in preserved and "budget" in delta)
+        or ("이동" in preserved and "transport" in delta)
+        or (edits and ("시간" in preserved or keep_time))
+    ):
+        return None
+    return TurnPlan(
+        act="request",
+        operation="edit",
+        pending="resolve",
+        delta={"evidence": text, **delta},
+        activity_edits=edits,
     )
 
 
@@ -320,6 +377,11 @@ def ready_route(route, body, context, today, proposal=None):
     if route.kind == "cancel":
         return TurnPlan(act="request", operation="cancel", pending="resolve")
     if route.kind == "edit" and not (body.selected_places or body.chosen_places or body.brief):
+        if not (
+            (context.get("turn_engine") or {}).get("pending")
+            or (context.get("dialogue") or {}).get("pending")
+        ):
+            return explicit_edit(latest, proposal)
         return activity_clock_edit(latest, proposal)
     if route.kind == "search" and not (
         body.selected_places or body.chosen_places or body.brief or route.continuation

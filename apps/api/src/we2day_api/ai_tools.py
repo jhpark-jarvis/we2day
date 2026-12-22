@@ -23,7 +23,16 @@ from we2day_api.ai_capabilities import definitions
 from we2day_api.ai_dialogue import DialogueState
 from we2day_api.ai_edits import ActivityEdit, PendingFields
 from we2day_api.ai_intake import IntakeState
-from we2day_api.ai_place_policy import PlacePolicy, SearchArguments, SearchScope, kinds, source_kind
+from we2day_api.ai_place_policy import (
+    PlacePolicy,
+    SearchArguments,
+    SearchScope,
+    kinds,
+    norm,
+    refinement,
+    source_kind,
+    station_points,
+)
 from we2day_api.places import fetch_places, straight_line_m
 from we2day_api.plans import Activity, PlanContent
 
@@ -375,6 +384,15 @@ class ToolSession:
         self.pending_searches: dict[str, dict] = {}
         self.search_reports: dict[str, dict] = {}
         self.search_failures: set[str] = set()
+        self.extra_reads = 0
+        self.station_cache = {}
+        self.distances = {}
+        self.repeated_refs = set()
+        self.refinements = 0
+        self.preference_refs = set()
+        self.preference = ""
+        self.retry_area = ""
+        self.search_labels = {}
         self.weather: list[WeatherSummary] = []
         self.weather_queries: dict[str, dict] = {}
         self.selected_result = None
@@ -437,8 +455,16 @@ class ToolSession:
         return candidate
 
     def ordered(self, candidates):
-        # Keep provider order within a tier even when distance is ambiguous.
-        candidates = sorted(candidates, key=lambda c: c.match == "related")
+        # Prefer explicit evidence, then proximity. Ties retain provider order.
+        candidates = sorted(
+            candidates,
+            key=lambda c: (
+                c.match == "related",
+                c.ref not in self.preference_refs,
+                c.ref in self.repeated_refs,
+                self.distances.get(c.ref, float("inf")),
+            ),
+        )
         anchors = [
             c for c in self.candidates.values() if self.selected_usage.get(c.ref) == "anchor"
         ]
@@ -472,6 +498,82 @@ class ToolSession:
                 else 0,
             ),
         )
+
+    def recover_search(self, args, rows):
+        """Keep one logical result per goal and reserve a first read for every goal."""
+        policy = self.policy
+        match = policy.query_target(args)
+        if (
+            not self.extra_reads
+            or args.mode != "category"
+            or not match
+            or match in policy.category_targets
+            or not args.area
+        ):
+            return []
+        station = re.fullmatch(r"(?:[가-힣]{2,8} )?[가-힣A-Za-z0-9]{1,20}역", args.area)
+        # When every result contradicts a hard constraint, do not recycle
+        # those results as hints. A genuinely empty page may still be retried.
+        if rows and not any(policy.eligible(i, args, check_area=not station) for i in rows):
+            return []
+        points = []
+        if station:
+            if args.area not in self.station_cache:
+                self.extra_reads -= 1
+                found = yield ("places", args.area)
+                self.station_cache[args.area] = station_points(args.area, found.items)
+            points = self.station_cache[args.area]
+            if not points:
+                return []
+
+        def identity(item):
+            return norm(item.title), norm(item.roadAddress or item.address)
+
+        originals = {identity(i): i for i in rows if i.roadAddress or i.address}
+
+        def assess(items, repeated=False):
+            verified = []
+            for item in items:
+                if not policy.eligible(item, args, check_area=not points):
+                    continue
+                distance = None
+                if points:
+                    if not item.coordinates:
+                        continue
+                    distance = min(straight_line_m(p, item.coordinates) for p in points)
+                    if distance > 1200:
+                        continue
+                relevant = policy.relevant(item, args, check_area=not points)
+                if not relevant:
+                    # Two independent keyword queries can suggest an option,
+                    # never verify a menu, facility or specific service.
+                    previous = originals.get(identity(item))
+                    if (
+                        not repeated
+                        or not previous
+                        or args.kind == "any"
+                        or source_kind(item.category) != args.kind
+                        or source_kind(previous.category) != args.kind
+                        or not policy.eligible(previous, args, check_area=not points)
+                        or (
+                            previous.coordinates
+                            and item.coordinates
+                            and straight_line_m(previous.coordinates, item.coordinates) > 25
+                        )
+                    ):
+                        continue
+                verified.append((item, distance, not relevant))
+            return verified
+
+        if points and (nearby := assess(rows)):
+            return nearby
+        query = refinement(args, match[1])
+        if not self.extra_reads or not query:
+            return []
+        self.extra_reads -= 1
+        self.refinements += 1
+        found = yield ("places", query)
+        return assess(found.items, repeated=True)
 
     def observe_coordinates(self, item):
         # An excluded anchor must stay excluded from candidates, yet its provider
@@ -750,13 +852,46 @@ class ToolSession:
                         if not direct and candidate.ref not in self.fresh_refs:
                             candidate.match = "related"
                         self.fresh_refs.add(candidate.ref)
+                        if (
+                            self.preference
+                            and len(norm(self.preference)) >= 2
+                            and norm(self.preference)
+                            in norm(item.title + " " + item.category + " " + item.description)
+                        ):
+                            self.preference_refs.add(candidate.ref)
                         actual = source_kind(item.category)
                         self.candidate_kinds[candidate.ref] = (
                             actual if actual != "any" else args.kind
                         )
                         if not any(row["ref"] == candidate.ref for row in items):
                             items.append(candidate.evidence())
+                if not items and self.extra_reads:
+                    recovered = yield from self.recover_search(args, results.items)
+                    for item, distance, indirect in recovered:
+                        candidate = self.add(
+                            item.title,
+                            item.roadAddress or item.address,
+                            "naver",
+                            coordinates=item.coordinates,
+                        )
+                        if (
+                            not candidate
+                            or candidate.source != "naver"
+                            or any(row["ref"] == candidate.ref for row in items)
+                        ):
+                            continue
+                        if candidate.ref not in self.fresh_refs:
+                            candidate.match = "related"
+                            if indirect:
+                                self.repeated_refs.add(candidate.ref)
+                            if distance is not None:
+                                self.distances[candidate.ref] = distance
+                        self.fresh_refs.add(candidate.ref)
+                        self.candidate_kinds[candidate.ref] = args.kind
+                        items.append(candidate.evidence() | {"match": "related"})
                 self.searches[query] = items
+                if matched := self.policy.query_target(args):
+                    self.search_labels[query] = matched[1]
                 report = {"name": name, "status": "ok", "count": len(items)}
                 self.reports.append(report)
                 self.search_reports[query] = report

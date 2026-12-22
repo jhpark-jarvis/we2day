@@ -139,6 +139,26 @@ def grade(case, step, result, events, before):
     candidates = result.get("candidates", [])
     for name in expected.get("candidate_not", []):
         require(all(p["title"] != name for p in candidates), "rejected_or_outside_candidate")
+    if expected.get("candidates_or_clarification"):
+        pending = (result.get("context", {}).get("turn_engine") or {}).get("pending")
+        require(
+            bool(candidates) or ("places" not in events and bool(pending)),
+            "search_without_candidates",
+        )
+        if candidates and all(c.get("match") == "related" for c in candidates):
+            require(not plan and "확인" in reply, "unverified_choice")
+    if expected.get("recovery"):
+        pending = (result.get("context", {}).get("turn_engine") or {}).get("pending") or {}
+        require(
+            "places" in events
+            and not candidates
+            and not plan
+            and pending.get("field") == "region"
+            and bool(pending.get("searches")),
+            "no_recovery",
+        )
+    for word in expected.get("receipt", []):
+        require(normalized(word) in reply, "missing_receipt")
     if "candidate_min" in expected:
         require(len(candidates) >= expected["candidate_min"], "missing_candidates")
     if "candidate_max" in expected:
