@@ -3975,14 +3975,14 @@ def test_listed_course_binds_actual_places_in_requested_order(monkeypatch, text,
     [
         "내일 말고 모레 성수동에서 카페, 식당 코스 짜줘",
         "오늘 두 시에 카페와 서점 코스 짜줘",
-        "성수동에서 조용한 카페, 식당 순으로 코스 짜줘",
+        "성수동에서 조용한 카페, 주차 가능한 식당 순으로 코스 짜줘",
         "성수동에서 카페 말고 식당, 서점 코스 짜줘",
         "서울숲 근처에서 카페와 도서관 코스 짜줘",
         "성수동에서 식당과 카페 후보만 찾아줘",
         "영화, 카페, 서점, 도서관, 공원 순서로 코스 짜줘",
         "도서관, 카페, 도서관 순서로 코스 짜줘",
         "도서관, 카페, 커피 순서로 코스 짜줘",
-        "내일 3만원 예산으로 서점과 카페 코스 짜줘",
+        "내일 1인당 3만원 예산으로 서점과 카페 코스 짜줘",
         "카페랑 서점 순서로 코스 짜줘. 비 오면 실내로",
         "2026-02-30 서점, 공원 코스 짜줘",
         "집 근처 서점과 카페 코스 추천해줘",
@@ -4069,3 +4069,210 @@ def test_listed_course_rejects_unverified_assignments(fault):
     else:
         guide = None
     assert verified_listed_plan(s, plan, guide, context) is None
+
+
+def multi_flow(monkeypatch):
+    labels = ["서점", "카페", "식당", "공원"]
+    flow = search_flow(
+        monkeypatch,
+        {
+            f"성수동 {label}": [
+                dict(
+                    title=f"예시 {label}",
+                    category=label,
+                    address=f"서울 성수동 {i}",
+                    mapx=str(127 + i * 0.001),
+                    mapy="37.5",
+                )
+            ]
+            for i, label in enumerate(labels)
+        },
+        requirements="",
+    )
+    flow.store.context["activities"] = []
+    return flow
+
+
+@pytest.mark.parametrize(
+    "text,start,end,transport,amount",
+    [
+        (
+            "내일 성수동에서 오후 2시부터 오후 6시까지 예산 7만원 도보로",
+            "14:00",
+            "18:00",
+            "도보",
+            70000,
+        ),
+        (
+            "예산은 35,000원 이내, 대중교통으로 내일 10:00~14:00 성수동에서",
+            "10:00",
+            "14:00",
+            "대중교통",
+            35000,
+        ),
+        ("내일 13시부터 16시까지 자동차로 4.5만원 예산으로", "13:00", "16:00", "자동차", 45000),
+    ],
+)
+def test_compound_course_window_round_trip(monkeypatch, text, start, end, transport, amount):
+    flow = multi_flow(monkeypatch)
+    result = asyncio.run(
+        flow.turn(
+            text + " 서점, 카페, 식당 순서로 데이트 코스를 짜줘.",
+            decision(act="request", operation="plan"),
+        )
+    )
+    assert result.plan and flow.stats[-1]["model_calls"] == 1
+    assert (
+        result.plan.date == "2026-11-07"
+        and result.plan.budget == amount
+        and result.plan.transport == transport
+    )
+    assert [a.title for a in result.plan.activities] == ["서점", "카페", "식당"]
+    times = [a.time for a in result.plan.activities]
+    assert times[0] == start and times == sorted(set(times)) and times[-1] < end
+    assert all(a.cost is None for a in result.plan.activities)
+    assert "제안" in result.reply
+    assert flow.queries == ["성수동 서점", "성수동 카페", "성수동 식당"]
+    later = asyncio.run(flow.turn("정한 조건 알려줘", decision()))
+    assert (later.context.intake.data.start_time, later.context.intake.data.end_time) == (
+        start,
+        end,
+    )
+
+
+def test_compound_preferences_require_confirmation(monkeypatch):
+    flow = multi_flow(monkeypatch)
+    result = asyncio.run(
+        flow.turn(
+            "내일 성수동에서 예산 7만원 도보로 공원은 제외하고 조용한 카페, 식당 순으로 코스 짜줘",
+            decision(act="request", operation="plan"),
+        )
+    )
+    assert result.plan is None and result.context.requirements == "조용한 카페"
+    assert "park" in result.context.dialogue.excluded_kinds
+    assert flow.queries == ["성수동 카페", "성수동 식당"]
+    assert any(c.match == "related" and "카페" in c.title for c in result.candidates)
+    assert flow.stats[-1]["model_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "오후 4시부터 오후 3시까지",
+        "3시부터 6시까지",
+        "18:00~18:15",
+        "도보로 자동차로",
+        "예산 5만원 예산 6만원",
+        "카페는 제외하고",
+        "성수동에서 잠실동에서",
+        "예산 2만원씩",
+        "내일 모레",
+        "오후 2시 이후",
+        "1인당 예산 3만원",
+        "예산 1000000001원",
+        "예산 무제한",
+    ],
+)
+def test_ambiguous_compound_course_defers_to_extractor(prefix):
+    from we2day_api.ai_turn_routing import listed_course
+
+    context = {**BASE, "requirements": "", "activities": [], "turn_engine": {}}
+    assert listed_course(prefix + " 서점과 카페 순으로 코스 짜줘", context, TODAY) is None
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "두 번째 활동만 성수동 서점으로 바꿔줘.",
+        "2번만 서점으로 변경해줘",
+        "카페를 다른 서점으로 교체해줘",
+        "마지막 장소만 성수동 서점으로 바꿔줘",
+    ],
+)
+def test_place_replacement_keeps_everything_else(monkeypatch, instruction):
+    flow = multi_flow(monkeypatch)
+    previous = copy.deepcopy(PROPOSAL)
+    previous["activities"][1].update(
+        title="카페", cost=5000, note="메모", map_url="https://naver.me/example"
+    )
+    flow.store.proposal = copy.deepcopy(previous)
+    flow.store.context["activities"] = ["산책", "카페"]
+    result = asyncio.run(flow.turn(instruction, decision(act="request", operation="edit")))
+    assert flow.queries == ["성수동 서점"] and flow.stats[-1]["model_calls"] == 1
+    previous["activities"][1].update(
+        title="서점", place=result.candidates[0].destination, map_url=""
+    )
+    assert "예시 서점" in result.plan.activities[1].place
+    assert result.plan == ai_planner.PlanContent.model_validate(previous)
+    assert result.context.activities == ["산책", "서점"]
+
+
+@pytest.mark.parametrize(
+    "failure", ["empty", "different", "duplicate", "invalid_index", "excluded", "ambiguous"]
+)
+def test_failed_place_replacement_preserves_previous_plan(monkeypatch, failure):
+    item = dict(title="예시 서점", category="서점", address="서울 성수동")
+    if failure == "different":
+        item.update(category="카페", title="예시 카페")
+    flow = search_flow(
+        monkeypatch, {"성수동 서점": [] if failure == "empty" else [item]}, requirements=""
+    )
+    old = copy.deepcopy(PROPOSAL)
+    if failure == "duplicate":
+        old["activities"][0]["place"] = "예시 서점 (서울 성수동)"
+    if failure == "excluded":
+        flow.store.context["dialogue"] = {"excluded_kinds": ["bookstore"]}
+    if failure == "ambiguous":
+        for a in old["activities"]:
+            a["title"] = "카페"
+    flow.store.proposal = copy.deepcopy(old)
+    ref = {"invalid_index": "4번", "ambiguous": "카페"}.get(failure, "두 번째")
+    result = asyncio.run(
+        flow.turn(ref + "만 성수동 서점으로 바꿔줘", decision(act="request", operation="edit"))
+    )
+    assert result.plan is None and flow.store.proposal == old
+    assert len(flow.queries) == (0 if failure in {"invalid_index", "ambiguous", "excluded"} else 1)
+
+
+def test_compound_then_replace_a_place_preserves_draft_window_and_resume(monkeypatch):
+    flow = multi_flow(monkeypatch)
+    result = asyncio.run(
+        flow.turn(
+            "내일 성수동에서 13:00~18:00 예산 4만원 도보로 서점과 카페, 식당 순으로 코스 짜줘",
+            decision(act="request", operation="plan"),
+        )
+    )
+    plan = result.plan
+    assert plan
+    for label in ("공원", "카페", "공원"):
+        changed = asyncio.run(
+            flow.turn(f"두 번째 장소만 {label}로 바꿔줘", decision(act="request", operation="edit"))
+        )
+        assert changed.plan and changed.plan.activities[1].title == label
+        assert [a.time for a in changed.plan.activities] == [a.time for a in plan.activities]
+        assert changed.plan.activities[::2] == plan.activities[::2]
+        assert changed.context.intake.data.activities == ["서점", label, "식당"]
+        assert changed.context.intake.data.end_time == "18:00"
+        assert changed.plan.budget == 40000 and changed.plan.transport == "도보"
+    assert flow.queries == [
+        "성수동 서점",
+        "성수동 카페",
+        "성수동 식당",
+        "성수동 공원",
+        "성수동 카페",
+        "성수동 공원",
+    ]
+
+
+def test_clear_name_edit_and_requirement_ambiguity_do_not_replace_place():
+    from we2day_api.ai_turn_routing import place_replacement
+
+    proposal = ai_planner.PlanContent.model_validate(PROPOSAL)
+    for text in [
+        "두 번째 제목만 서점으로 바꿔줘",
+        "두 번째는 서점으로 바꾸지 마",
+        "두 번째는 서점이나 카페로 바꿔줘",
+    ]:
+        assert place_replacement(text, proposal, BASE) is None
+    guarded = place_replacement("두 번째만 성수동 서점으로 바꿔줘", proposal, BASE)
+    assert guarded.operation == "answer" and not guarded.searches

@@ -13,9 +13,16 @@ from pydantic import Field
 from we2day_api.ai_dialogue import clock_value, date_value
 from we2day_api.ai_edits import targets
 from we2day_api.ai_model import structured_parameters
-from we2day_api.ai_place_policy import LABELS, WORDS, norm, relational_area
+from we2day_api.ai_place_policy import LABELS, WORDS, kinds, norm, relational_area
 from we2day_api.ai_runtime import bounded_response
-from we2day_api.ai_turn_contract import DateSpec, Delta, Strict, TurnPlan, uncertain_fields
+from we2day_api.ai_turn_contract import (
+    DateSpec,
+    Delta,
+    Preferences,
+    Strict,
+    TurnPlan,
+    uncertain_fields,
+)
 from we2day_api.ai_wire import inference_usage, responses_inputs, responses_result
 from we2day_api.prompt_bundle import PROMPT
 
@@ -248,25 +255,34 @@ def region_goals(text, region):
     return category_goals(remainder, region)
 
 
-def category_goals(remainder, region):
+CATEGORY_KINDS = {word: kind for kind, names in WORDS.items() for word in names}
+CATEGORY_KINDS.update(dict.fromkeys(("밥", "아침", "브런치"), "restaurant"))
+CATEGORY_TOKEN = "|".join(map(re.escape, sorted(CATEGORY_KINDS, key=len, reverse=True)))
+
+
+def category_goals(remainder, region, *, qualified=False):
     """Consume the whole list, in order, using the existing search vocabulary."""
-    words = {word: kind for kind, names in WORDS.items() for word in names}
-    # Short meal nouns are whole tokens only, never substring matches in names.
-    words.update(dict.fromkeys(("밥", "아침", "브런치"), "restaurant"))
-    tokens = "|".join(map(re.escape, sorted(words, key=len, reverse=True)))
     item = re.compile(
-        rf"({tokens})(?:을|를)?\s*(?:(먹고|보고|마시고|갔다가|하고|그리고|이랑|랑|와|과|,|→)\s*|$)"
+        rf"({CATEGORY_TOKEN})(?:을|를)?\s*(?:(먹고|보고|마시고|갔다가|하고|그리고|이랑|랑|와|과|,|→)\s*|$)"
     )
-    labels = []
-    while remainder and len(labels) < 4:
+    goals = []
+    while remainder and len(goals) < 4:
+        preference = qualified and re.match(
+            r"(조용한|한적한|넓은|아늑한|분위기 좋은)\s+", remainder
+        )
+        if preference:
+            remainder = remainder[preference.end() :]
         match = item.match(remainder)
         if not match or (match[2] and match.end() == len(remainder)):
             return []
-        labels.append(match[1])
+        goal = {"target": match[1], "kind": CATEGORY_KINDS[match[1]], "area": region}
+        if preference:
+            goal["qualifier"] = preference[1]
+        goals.append(goal)
         remainder = remainder[match.end() :]
-    if remainder or len(labels) < 2 or len(set(labels)) != len(labels):
+    if remainder or len(goals) < 2 or len({g["target"] for g in goals}) != len(goals):
         return []
-    return [{"target": label, "kind": words[label], "area": region} for label in labels]
+    return goals
 
 
 PUBLIC_AREA = (
@@ -346,6 +362,71 @@ def category_contrast(text):
             "preferences": {"exclude_kinds": [labels[skip]], "evidence": text},
             "searches": [{"target": want, "kind": labels[want], "area": area}],
         }
+    )
+
+
+class PlaceReplacement(TurnPlan):
+    """Only the server may bind a verified search to one existing draft slot."""
+
+
+def place_replacement(text, proposal, context):
+    if not proposal or len(text) > 200:
+        return None
+    change = re.fullmatch(
+        rf"(?:(?:나머지|다른 일정)(?:는|은)?\s*그대로\s*(?:두고|유지하고)[, ]+)?"
+        rf"(?:(?P<index>(?:첫|두|세|네|\d{{1,2}})\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막)"
+        rf"\s*(?:활동|일정|장소|(?P<label>{CATEGORY_TOKEN}))?|(?P<named>{CATEGORY_TOKEN}))"
+        rf"\s*(?:만|은|는|을|를)\s*(?:{PUBLIC_AREA}(?:의|에 있는)?\s+)?"
+        rf"(?:다른\s+)?(?P<new>{CATEGORY_TOKEN})(?:으?로)\s*"
+        r"(?:바꿔|변경해|교체해|수정해)\s*(?:줘요?|주세요|줄래요?)[.!]*",
+        text.strip(),
+    )
+    if not change:
+        return None
+
+    def clarify(reply):
+        return TurnPlan(act="information", operation="answer", reply=reply)
+
+    items = proposal.activities
+
+    def matches(label, title):
+        return norm(label) == norm(title) or (
+            label == LABELS[CATEGORY_KINDS[label]] and kinds(title) == [CATEGORY_KINDS[label]]
+        )
+
+    if change["index"]:
+        indices, invalid = targets(change["index"], len(items))
+    else:
+        indices = [i for i, a in enumerate(items) if matches(change["named"], a.title)]
+        invalid = False
+    if (
+        invalid
+        or len(indices) != 1
+        or (change["label"] and not matches(change["label"], items[indices[0]].title))
+    ):
+        return clarify("교체할 활동 번호와 새로 찾을 장소 종류를 알려주세요.")
+    area = change["area"] or context.get("region", "")
+    if (
+        (not change["area"] and "region" in uncertain_fields(context))
+        or not re.fullmatch(PUBLIC_AREA, area)
+        or ambiguous_area(area)
+    ):
+        return clarify(
+            "기존 코스는 유지했어요. 바꿀 활동 번호와 지역, 장소 종류를 함께 알려주세요."
+        )
+    label = change["new"]
+    kind = CATEGORY_KINDS[label]
+    # A scoped replacement must not silently drop existing venue requirements.
+    if context.get("requirements"):
+        return clarify("기존 요청 조건까지 확인해야 해요. 원하는 장소와 조건을 함께 알려주세요.")
+    if kind in (context.get("dialogue") or {}).get("excluded_kinds", []):
+        return clarify(f"제외한 활동에 {label}이 있어요. 기존 코스는 유지했어요.")
+    return PlaceReplacement(
+        act="request",
+        operation="edit",
+        target_ref=f"activity_{indices[0] + 1}",
+        searches=[{"area": area, "target": label, "kind": kind}],
+        pending="resolve",
     )
 
 
@@ -458,8 +539,80 @@ SINGLE_DATE = (
 )
 
 
+CLOCK_ARG = r"(?:\d{1,2}:\d{2}|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?)"
+AMOUNT_ARG = r"(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:만(?:\d+천)?|천)?\s*원"
+COURSE_FIELDS = re.compile(
+    rf"(?:{SINGLE_DATE}(?:에|에는)?|{PUBLIC_AREA}(?:에서|에)?"
+    rf"|(?P<start>{CLOCK_ARG})\s*(?:부터|~|–|-)\s*(?P<end>{CLOCK_ARG})(?:까지)?"
+    rf"|(?:이동(?:수단)?(?:은|는)?\s*)?(?P<transport>도보|대중교통|자동차)(?:으?로)?"
+    rf"|(?:총\s*)?(?:예산(?:은|이)?\s*)?(?P<budget>{AMOUNT_ARG})(?:\s*(?:이내|이하|예산))?(?:으?로)?"
+    rf"|(?P<skip>{'|'.join(map(re.escape, LABELS.values()))})(?:은|는|을|를)?\s*(?:빼고|제외하고))"
+    r"(?:\s*[,，]\s*|\s+)"
+)
+
+
+def course_fields(text, today):
+    """Decode only complete leading arguments, in any order, after plan classification."""
+    seen, values, excluded = set(), {}, []
+    while field := COURSE_FIELDS.match(text):
+        text = text[field.end() :]
+        key = "start" if field["start"] else field.lastgroup
+        if key in seen and key != "skip":
+            return None
+        seen.add(key)
+        value = field[key]
+        if key == "skip":
+            excluded.append(CATEGORY_KINDS[value])
+        elif key == "area":
+            values["region"] = value
+        elif key == "date":
+            parsed, question = date_value(value, today)
+            if question or not parsed or parsed < today.isoformat():
+                return None
+            values["date"] = DateSpec(mode="absolute", value=parsed, source=value)
+        elif key == "budget":
+            amount = quoted_money(value)
+            if amount is None or amount > 1_000_000_000:
+                return None
+            values["budget"] = amount
+        elif key == "start":
+            start, first_question = clock_value(value)
+            end, last_question = clock_value(field["end"])
+            if first_question or last_question or not start or not end or end <= start:
+                return None
+            values.update(start_time=start, end_time=end)
+        else:
+            values["transport"] = value
+    if len(excluded) > 8 or len(excluded) != len(set(excluded)):
+        return None
+    return text, values, excluded
+
+
 class ListedCourse(TurnPlan):
     """Server-only provenance for exhaustive, typed activity lists."""
+
+    # Suggested starts divide the user's window, never estimated travel times.
+    @property
+    def starts(self):
+        return suggested_starts(self.delta.start_time, self.delta.end_time, len(self.searches))
+
+
+def suggested_starts(start, end, count):
+    if not start and not end:
+        return []
+    if not start or not end or not count:
+        return None
+
+    def minutes(clock):
+        h, m = map(int, clock.split(":"))
+        return h * 60 + m
+
+    first = minutes(start)
+    duration = (minutes(end) - first) // count
+    if duration < 30:
+        return None
+    step = duration // 5 * 5
+    return [f"{t // 60:02d}:{t % 60:02d}" for t in (first + i * step for i in range(count))]
 
 
 def listed_course(text, context, today, brief=None):
@@ -473,13 +626,12 @@ def listed_course(text, context, today, brief=None):
     ):
         return None
     delta = Delta()
+    excluded = []
     if brief:
         if (
             not brief.date
             or brief.recommend
             or brief.requirements
-            or brief.start_time
-            or brief.end_time
             or not 2 <= len(brief.activities) <= 4
         ):
             return None
@@ -490,30 +642,32 @@ def listed_course(text, context, today, brief=None):
     else:
         if len(text) > 180:
             return None
+        parsed = course_fields(text.strip(), today)
+        if not parsed:
+            return None
+        rest, fields, excluded = parsed
         match = re.fullmatch(
-            rf"(?:{SINGLE_DATE}(?:에|에는)?\s+)?"
-            rf"(?:{PUBLIC_AREA}(?:에서|에)?\s+)?"
             r"(?P<list>[가-힣 ,→]+?)(?:\s*(?:순서로|순으로|순서대로|로))?\s+"
             r"(?:데이트\s*)?(?:코스|일정|플랜)(?:을|를)?\s*"
             r"(?:짜|만들어|추천해|계획해)\s*(?:줘요?|주세요|보자|줄래요?)[.!]*",
-            text.strip(),
+            rest,
         )
         if not match:
             return None
-        area = match["area"] or context.get("region") or ""
-        if not match["area"] and "region" in uncertain_fields(context):
+        area = fields.get("region") or context.get("region") or ""
+        if not fields.get("region") and "region" in uncertain_fields(context):
             return None
-        if match["date"]:
-            parsed, question = date_value(match["date"], today)
-            if question or not parsed or parsed < today.isoformat():
-                return None
-            delta.date = DateSpec(mode="absolute", value=parsed, source=match["date"])
-        elif not context.get("date"):
+        if not fields.get("date") and not context.get("date"):
             return None
-        goals = category_goals(match["list"].strip(), area)
-        delta.activities = [g["target"] for g in goals]
-        delta.region = match["area"]
-        delta.evidence = text
+        goals = category_goals(match["list"].strip(), area, qualified=True)
+        preferences = [f"{g['qualifier']} {g['target']}" for g in goals if "qualifier" in g]
+        if preferences:
+            fields["requirements"] = ", ".join(preferences)
+        delta = Delta(**fields, activities=[g["target"] for g in goals], evidence=text)
+    source = brief or delta
+    starts = suggested_starts(source.start_time, source.end_time, len(goals))
+    if starts is None or set(excluded).intersection(g["kind"] for g in goals):
+        return None
     if (
         not re.fullmatch(PUBLIC_AREA, area)
         or ambiguous_area(area)
@@ -524,7 +678,12 @@ def listed_course(text, context, today, brief=None):
     ):
         return None
     return ListedCourse(
-        act="request", operation="plan", delta=delta, searches=goals, pending="resolve"
+        act="request",
+        operation="plan",
+        delta=delta,
+        searches=goals,
+        pending="resolve",
+        preferences=Preferences(exclude_kinds=excluded, evidence=text if excluded else ""),
     )
 
 
@@ -608,7 +767,7 @@ def ready_route(route, body, context, today, proposal=None):
             (context.get("turn_engine") or {}).get("pending")
             or (context.get("dialogue") or {}).get("pending")
         ):
-            return explicit_edit(latest, proposal)
+            return place_replacement(latest, proposal, context) or explicit_edit(latest, proposal)
         return activity_clock_edit(latest, proposal)
     if route.kind == "search" and not (
         body.selected_places or body.chosen_places or body.brief or route.continuation

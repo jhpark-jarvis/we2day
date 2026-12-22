@@ -386,3 +386,49 @@ def test_real_async_tool_pipeline_separates_provider_and_caller_credentials():
                 assert len(requests) == 6
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", [3, 4])
+def test_first_pages_form_one_wave_even_with_provider_reordering(monkeypatch, size):
+    from we2day_api import ai_tool_runtime as runtime
+
+    async def run():
+        all_started = asyncio.Event()
+        queries = ["가", "나", "다", "라"][:size]
+        started = []
+
+        async def fetch(*args, query, **kwargs):
+            started.append(query)
+            if len(started) == size:
+                all_started.set()
+            await asyncio.wait_for(all_started.wait(), 1)
+            if query == "나":
+                raise HTTPException(503, "upstream")
+            return 200, query
+
+        monkeypatch.setattr(runtime, "place_request", lambda settings, q: {"query": q})
+        monkeypatch.setattr(runtime, "bounded_response", fetch)
+        monkeypatch.setattr(
+            runtime,
+            "parse_place_response",
+            lambda status, q: SearchResults(items=[{"title": q, "address": "가상로"}]),
+        )
+        policy = SimpleNamespace(
+            scope=SimpleNamespace(area="서울"), prepare=lambda q: (SimpleNamespace(query=q), None)
+        )
+        io = ToolIO(None, None, None, Budget(), RunStats("test"))
+        lookups = [(policy, q) for q in queries]
+        if size == 3:
+            lookups.append(lookups[0])
+        prepared = await runtime.prepare_place_reads(io, lookups, 0)
+        assert not io.first_pages and len(started) == size
+        assert list(prepared.outcomes) == [("places", q) for q in queries]
+        for q in queries:
+            if q == "나":
+                with pytest.raises(HTTPException):
+                    await prepared.perform(("places", q))
+            else:
+                assert (await prepared.perform(("places", q))).items[0].title == q
+        assert io.stats.counts["search_errors"] == 1 and io.stats.counts["search_calls"] == size
+
+    asyncio.run(run())

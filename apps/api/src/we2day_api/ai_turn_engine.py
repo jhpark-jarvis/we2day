@@ -43,7 +43,7 @@ from we2day_api.ai_tools import (
     check_course,
 )
 from we2day_api.ai_turn_contract import Delta, ReadTask, SearchTask, TurnPlan, uncertain_fields
-from we2day_api.ai_turn_routing import ListedCourse
+from we2day_api.ai_turn_routing import ListedCourse, PlaceReplacement
 from we2day_api.ai_turn_selector import select_turn
 from we2day_api.plans import Activity, PlanContent
 
@@ -575,7 +575,8 @@ def compile_turn(plan, body, before, proposal, today):
             reply="어떤 항목을 뺄까요? 조건 이름이나 활동 번호를 알려주세요.",
         )
     if plan.operation == "edit" and plan.searches:
-        raise ValueError("Edit searches require a pending search task")
+        if not isinstance(plan, PlaceReplacement) or len(plan.searches) != 1 or not plan.target_ref:
+            raise ValueError("Edit searches require a pending search task")
     if plan.operation == "plan" and not (
         plan.searches or body.selected_places or body.chosen_places or proposal
     ):
@@ -635,7 +636,8 @@ def compile_turn(plan, body, before, proposal, today):
             task.category_retrieval = False
     values = validate_effects(plan, body, before, proposal, today)
     if plan.operation == "edit" and not (
-        plan.title is not None
+        isinstance(plan, PlaceReplacement)
+        or plan.title is not None
         or plan.preparation is not None
         or plan.activity_edits
         or plan.preferences.changed
@@ -655,6 +657,46 @@ def compile_turn(plan, body, before, proposal, today):
     return plan
 
 
+def replace_place(session, plan, proposal):
+    """Apply one verified destination without rebuilding the rest of the course."""
+    task = plan.searches[0]
+    index = int(plan.target_ref.split("_")[1]) - 1
+    previous = {norm(a.place) for a in proposal.activities}
+    previous_names = {norm(place_name(a)) for a in proposal.activities}
+    evidence = {
+        row["ref"]
+        for row in next(iter(session.searches.values()), [])
+        if row.get("match") == "direct"
+    }
+    for c in session.visible_candidates():
+        if (
+            c.ref not in evidence
+            or c.source != "naver"
+            or c.match != "direct"
+            or session.candidate_kinds.get(c.ref) != task.kind
+            or c.ref in session.ambiguous_coordinates
+            or not c.destination
+            or norm(c.destination) in previous
+            or norm(c.title) in previous_names
+        ):
+            continue
+        model = ModelPlan(
+            title=proposal.title,
+            date=proposal.date,
+            activities=[ModelActivity(title=task.target, place_ref=c.ref)],
+        )
+        verified, _ = session.guard_plan(model, session.resolve(model))
+        if not verified or verified.activities[0].place != c.destination:
+            continue
+        result = proposal.model_copy(deep=True)
+        activity = result.activities[index]
+        activity.title = task.target
+        activity.place = c.destination
+        activity.map_url = ""
+        return PlanContent.model_validate(result.model_dump())
+    return None
+
+
 def verified_listed_plan(session, plan, guide, working):
     """Bind one direct result per explicit activity, then run normal course guards."""
     if not isinstance(plan, ListedCourse) or not guide:
@@ -669,6 +711,7 @@ def verified_listed_plan(session, plan, guide, working):
     ):
         return None
     activities = []
+    starts = plan.starts
     for task, ref, hits in zip(tasks, refs, session.searches.values(), strict=True):
         candidate = session.candidates.get(ref)
         if (
@@ -681,7 +724,10 @@ def verified_listed_plan(session, plan, guide, working):
             or not any(item["ref"] == ref and item.get("match") == "direct" for item in hits)
         ):
             return None
-        activities.append(ModelActivity(title=task.target, place_ref=ref))
+        if task.qualifier:
+            return None
+        start = starts[len(activities)] if starts else None
+        activities.append(ModelActivity(title=task.target, place_ref=ref, time=start))
     draft = ModelPlan(
         title=f"{working['region']} {' · '.join(t.target for t in tasks)} 데이트",
         date=working["date"],
@@ -837,7 +883,10 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
     session = ToolSession(settings, store, body.selected_places, body.chosen_places, PlacePolicy())
     # Spend spare reads only after reserving one for every requested goal.
     if tasks and not (
-        body.selected_places or body.chosen_places or any(t.anchor_ref for t in tasks)
+        isinstance(plan, PlaceReplacement)
+        or body.selected_places
+        or body.chosen_places
+        or any(t.anchor_ref for t in tasks)
     ):
         session.extra_reads = 4 - len(tasks)
     session.previous_plan = proposal
@@ -1109,7 +1158,20 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         replies.append(reply)
         reports.extend(receipt)
     replacement = None
-    if plan.operation == "edit" and not pending:
+    if isinstance(plan, PlaceReplacement) and not pending:
+        replacement = replace_place(session, plan, proposal)
+        if replacement:
+            slot = int(plan.target_ref.split("_")[1])
+            replies.append(
+                f"{slot}번째 장소만 바꿨어요. 나머지 일정은 그대로예요.\n"
+                f"{replacement.activities[slot - 1].place}"
+            )
+        else:
+            replies.append(
+                "대체할 장소를 확인하지 못해 기존 코스를 유지했어요. "
+                "지역이나 활동을 바꿔 다시 요청해 주세요."
+            )
+    elif plan.operation == "edit" and not pending:
         preference_only = plan.preferences.changed and not (
             values or plan.title is not None or plan.preparation is not None or plan.activity_edits
         )
@@ -1219,7 +1281,18 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             else:
                 stats.counts["direct_verified_plans"] = 1
             if replacement:
-                replies.append("코스 초안을 정리했어요. 장소와 시간을 확인해 주세요.")
+                if (
+                    isinstance(plan, ListedCourse)
+                    and plan.starts
+                    and not offer_choices
+                    and stats.counts.get("direct_verified_plans")
+                ):
+                    replies.append(
+                        "시간대를 나눠 시작 시간을 제안했어요. "
+                        "실제 이동 시간과 영업시간은 확인해 주세요."
+                    )
+                else:
+                    replies.append("코스 초안을 정리했어요. 장소와 시간을 확인해 주세요.")
             elif not offer_choices:
                 replies.append("코스 초안을 완성하지 못했어요. 확인 사항을 살펴봐 주세요.")
     if replacement is not None and "activities" not in values:
@@ -1231,6 +1304,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             and proposal
             and before.get("activities") == [a.title for a in proposal.activities]
             and before["activities"] != titles
+            and (not before.get("intake") or len(set(titles)) == len(titles))
         ):
             values["activities"] = titles
     if plan.operation == "answer":

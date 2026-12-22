@@ -17,6 +17,8 @@ class ToolIO:
         self.settings, self.client, self.store = settings, client, store
         self.budget, self.stats = budget, stats
         self.slots = asyncio.Semaphore(2)
+        self.first_pages = frozenset()
+        self.page_slots = asyncio.Semaphore(4)
         self.place_reads = {}
 
     async def perform(self, action):
@@ -56,7 +58,12 @@ class ToolIO:
             return result
 
     async def _perform(self, action):
-        async with self.slots:
+        # Only independently authorized first pages use the wider pool.
+        # The generic batch, refinements, weather and data reads retain their limit.
+        slots = (
+            self.page_slots if action[0] == "places" and action in self.first_pages else self.slots
+        )
+        async with slots:
             self.budget.remaining()
             kind = action[0]
             if kind == "data":
@@ -144,7 +151,14 @@ async def prepare_place_reads(io, lookups, extra_reads):
             actions[("places", args.area)] = None
     if len(actions) < 2:
         return io
-    outcomes = await asyncio.gather(*(io.perform(a) for a in actions), return_exceptions=True)
+    parallel = isinstance(io, ToolIO) and 3 <= len(actions) <= 4
+    if parallel:
+        io.first_pages = frozenset(actions)
+    try:
+        outcomes = await asyncio.gather(*(io.perform(a) for a in actions), return_exceptions=True)
+    finally:
+        if parallel:
+            io.first_pages = frozenset()
     return PreparedReads(io, dict(zip(actions, outcomes, strict=True)))
 
 
