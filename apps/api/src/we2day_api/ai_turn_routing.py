@@ -4,6 +4,7 @@ import json
 import re
 import time
 from decimal import Decimal
+from functools import lru_cache
 from typing import Literal
 
 import httpx
@@ -52,6 +53,24 @@ class Route(Strict):
     value: str | None = Field(default=None, max_length=200)
 
 
+@lru_cache(maxsize=8)
+def route_schema(pending: bool, allow_view: bool, single_choice: bool) -> dict:
+    """Cache only the fixed contract for each capability set, never user state."""
+    schema = Route.model_json_schema()
+    actions = schema["properties"]["kind"]["enum"]
+    if not allow_view:
+        for action in ("candidate_distance", "candidate_hide", "candidate_route"):
+            actions.remove(action)
+    if not single_choice:
+        actions.remove("choice_plan")
+    if pending:
+        schema["required"] = ["kind", "continuation", "value"]
+    else:
+        del schema["properties"]["continuation"], schema["properties"]["value"]
+        actions.remove("resume")
+    return schema
+
+
 async def classify(
     body, context, today, settings, client, budget, stats, deadline, proposal_exists=None
 ):
@@ -59,7 +78,7 @@ async def classify(
         context.get("dialogue") or {}
     ).get("pending")
     state = {
-        "today": today.isoformat(),
+        "today": today.isoformat() if pending else None,
         "open_field": pending.get("field") if pending else None,
         "open_operation": pending.get("resume") if pending else None,
         "has_selected_places": bool(body.selected_places),
@@ -71,7 +90,6 @@ async def classify(
         "has_recent_search": bool(context.get("place_search")),
     }
     latest = body.brief.message() if body.brief else body.messages[-1].content
-    schema = Route.model_json_schema()
     view = getattr(body, "candidate_view", None)
     allow_view = bool(
         view
@@ -80,11 +98,6 @@ async def classify(
     )
     if allow_view:
         state["visible_candidates"] = len(view.refs)
-    else:
-        for action in ("candidate_distance", "candidate_hide", "candidate_route"):
-            schema["properties"]["kind"]["enum"].remove(action)
-    # With no open slot the other two fields are server-owned constants.
-    schema["required"] = ["kind", "continuation", "value"] if pending else ["kind"]
     single_choice = (
         len(body.chosen_places) == 1
         and not (pending or state["has_current_proposal"] or body.selected_places or body.brief)
@@ -97,12 +110,7 @@ async def classify(
     )
     if single_choice:
         state["has_one_chosen_candidate"] = True
-    else:
-        schema["properties"]["kind"]["enum"].remove("choice_plan")
-    if not pending:
-        # Resuming a nonexistent task is unavailable, not a second interpretation.
-        del schema["properties"]["continuation"], schema["properties"]["value"]
-        schema["properties"]["kind"]["enum"].remove("resume")
+    schema = route_schema(bool(pending), allow_view, single_choice)
     request = {
         **structured_parameters(settings),
         "messages": [
@@ -130,6 +138,10 @@ async def classify(
             },
         },
     }
+    if not pending:
+        # A single enum benefits from stable sampling. Keep the normal profile
+        # for slot values and for the second (format recovery) attempt.
+        request["temperature"] = 0.1
     request = responses_inputs(request, constrained=False)
     for attempt in range(2):
         if attempt:
@@ -142,6 +154,7 @@ async def classify(
                 break
             stats.counts["selection_repair_attempts"] = 1
             stats.stage("selection_repair")
+            request["temperature"] = structured_parameters(settings)["temperature"]
             request["input"][0]["content"] += (
                 "\nThe prior generation did not produce a valid completed routing object. "
                 "Return only the required fields for the SAME latest request/state. "
@@ -257,19 +270,19 @@ def region_goals(text, region):
 
 CATEGORY_KINDS = {word: kind for kind, names in WORDS.items() for word in names}
 CATEGORY_KINDS.update(dict.fromkeys(("밥", "아침", "브런치"), "restaurant"))
+TASTE = r"조용한|한적한|넓은|아늑한|분위기 좋은"
 CATEGORY_TOKEN = "|".join(map(re.escape, sorted(CATEGORY_KINDS, key=len, reverse=True)))
+
+
+CONNECTOR = r"먹고|보고|마시고|갔다가|들렀다가|가고|하고|그리고|이랑|랑|와|과|,|，|→"
 
 
 def category_goals(remainder, region, *, qualified=False):
     """Consume the whole list, in order, using the existing search vocabulary."""
-    item = re.compile(
-        rf"({CATEGORY_TOKEN})(?:을|를)?\s*(?:(먹고|보고|마시고|갔다가|하고|그리고|이랑|랑|와|과|,|→)\s*|$)"
-    )
+    item = re.compile(rf"({CATEGORY_TOKEN})(?:을|를)?\s*(?:({CONNECTOR})\s*|$)")
     goals = []
     while remainder and len(goals) < 4:
-        preference = qualified and re.match(
-            r"(조용한|한적한|넓은|아늑한|분위기 좋은)\s+", remainder
-        )
+        preference = qualified and re.match(rf"({TASTE})\s+", remainder)
         if preference:
             remainder = remainder[preference.end() :]
         match = item.match(remainder)
@@ -295,7 +308,7 @@ def ambiguous_area(area):
     # An administrative suffix alone is not sufficient for a time or relative reference.
     return (
         relational_area(area)
-        or area.endswith(("지역", "친구"))
+        or area.endswith(("지역", "친구", "하면", "라면", "오면"))
         or bool(
             re.fullmatch(
                 r"(?:(?:오전|오후)?(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|열한|열두)시|잠시|혹시|다시|동시|만[약일]이면)",
@@ -368,12 +381,32 @@ def category_contrast(text):
 class PlaceReplacement(TurnPlan):
     """Only the server may bind a verified search to one existing draft slot."""
 
+    taste: str = ""
+
+
+def replacement_taste(requirements, kind, activity):
+    """Only other clearly scoped activities may be ignored for this one slot."""
+    if not requirements:
+        return ""
+    applicable = []
+    for phrase in requirements.split(","):
+        match = re.fullmatch(rf"({TASTE})(?:\s+(곳|장소|{CATEGORY_TOKEN}))?", phrase.strip())
+        if not match:
+            return None
+        scope = CATEGORY_KINDS.get(match[2])
+        if not scope or scope == kind or scope in kinds(activity.title):
+            applicable.append(match[1])
+    if len(set(applicable)) > 1:
+        return None
+    return applicable[0] if applicable else ""
+
 
 def place_replacement(text, proposal, context):
     if not proposal or len(text) > 200:
         return None
     change = re.fullmatch(
-        rf"(?:(?:나머지|다른 일정)(?:는|은)?\s*그대로\s*(?:두고|유지하고)[, ]+)?"
+        rf"(?:(?:나머지|다른 일정|(?:기존\s*)?(?:취향|조건))(?:는|은)?\s*"
+        r"(?:그대로\s*)?(?:두고|유지하고)[, ]+)?"
         rf"(?:(?P<index>(?:첫|두|세|네|\d{{1,2}})\s*(?:번째|번)|첫째|둘째|셋째|넷째|마지막)"
         rf"\s*(?:활동|일정|장소|(?P<label>{CATEGORY_TOKEN}))?|(?P<named>{CATEGORY_TOKEN}))"
         rf"\s*(?:만|은|는|을|를)\s*(?:{PUBLIC_AREA}(?:의|에 있는)?\s+)?"
@@ -417,7 +450,8 @@ def place_replacement(text, proposal, context):
     label = change["new"]
     kind = CATEGORY_KINDS[label]
     # A scoped replacement must not silently drop existing venue requirements.
-    if context.get("requirements"):
+    taste = replacement_taste(context.get("requirements"), kind, items[indices[0]])
+    if taste is None or "requirements" in uncertain_fields(context):
         return clarify("기존 요청 조건까지 확인해야 해요. 원하는 장소와 조건을 함께 알려주세요.")
     if kind in (context.get("dialogue") or {}).get("excluded_kinds", []):
         return clarify(f"제외한 활동에 {label}이 있어요. 기존 코스는 유지했어요.")
@@ -425,6 +459,7 @@ def place_replacement(text, proposal, context):
         act="request",
         operation="edit",
         target_ref=f"activity_{indices[0] + 1}",
+        taste=taste,
         searches=[{"area": area, "target": label, "kind": kind}],
         pending="resolve",
     )
@@ -541,20 +576,44 @@ SINGLE_DATE = (
 
 CLOCK_ARG = r"(?:\d{1,2}:\d{2}|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?)"
 AMOUNT_ARG = r"(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:만(?:\d+천)?|천)?\s*원"
+BOUNDARY = r"(?:\s*[,，.!]\s*|\s+|$)"
+COURSE_COMMAND = re.compile(
+    r"(?:데이트\s*)?(?:코스|일정|플랜)(?:을|를)?\s*(?:좀\s*)?"
+    r"(?:짜|만들어|추천해|계획해)\s*(?:줘요?|주세요|보자|줄래요?)[.!]*" + BOUNDARY
+)
+GOAL = rf"(?:(?:{TASTE})\s+)?(?:{CATEGORY_TOKEN})(?:을|를)?"
+COURSE_LIST = re.compile(
+    rf"(?P<goals>{GOAL}(?:\s*(?:{CONNECTOR})\s*{GOAL}){{1,3}})"
+    r"(?:\s*(?:순서로|순으로|순서대로|으로|로|가고\s*싶어(?:요)?|갈래(?:요)?))?" + BOUNDARY
+)
 COURSE_FIELDS = re.compile(
-    rf"(?:{SINGLE_DATE}(?:에|에는)?|{PUBLIC_AREA}(?:에서|에)?"
+    rf"(?:{SINGLE_DATE}(?:에|에는)?"
     rf"|(?P<start>{CLOCK_ARG})\s*(?:부터|~|–|-)\s*(?P<end>{CLOCK_ARG})(?:까지)?"
     rf"|(?:이동(?:수단)?(?:은|는)?\s*)?(?P<transport>도보|대중교통|자동차)(?:으?로)?"
     rf"|(?:총\s*)?(?:예산(?:은|이)?\s*)?(?P<budget>{AMOUNT_ARG})(?:\s*(?:이내|이하|예산))?(?:으?로)?"
+    rf"|{PUBLIC_AREA}(?:에서|에)?"
     rf"|(?P<skip>{'|'.join(map(re.escape, LABELS.values()))})(?:은|는|을|를)?\s*(?:빼고|제외하고))"
-    r"(?:\s*[,，]\s*|\s+)"
+    + BOUNDARY
 )
 
 
 def course_fields(text, today):
-    """Decode only complete leading arguments, in any order, after plan classification."""
+    """Consume one command, one ordered list and unique fields in any clause order."""
     seen, values, excluded = set(), {}, []
-    while field := COURSE_FIELDS.match(text):
+    goals = None
+    command = False
+    while text:
+        if not command and (request := COURSE_COMMAND.match(text)):
+            command = True
+            text = text[request.end() :]
+            continue
+        if not goals and (sequence := COURSE_LIST.match(text)):
+            goals = sequence["goals"]
+            text = text[sequence.end() :]
+            continue
+        field = COURSE_FIELDS.match(text)
+        if not field:
+            return None
         text = text[field.end() :]
         key = "start" if field["start"] else field.lastgroup
         if key in seen and key != "skip":
@@ -585,7 +644,7 @@ def course_fields(text, today):
             values["transport"] = value
     if len(excluded) > 8 or len(excluded) != len(set(excluded)):
         return None
-    return text, values, excluded
+    return (goals, values, excluded) if goals and command else None
 
 
 class ListedCourse(TurnPlan):
@@ -645,21 +704,13 @@ def listed_course(text, context, today, brief=None):
         parsed = course_fields(text.strip(), today)
         if not parsed:
             return None
-        rest, fields, excluded = parsed
-        match = re.fullmatch(
-            r"(?P<list>[가-힣 ,→]+?)(?:\s*(?:순서로|순으로|순서대로|로))?\s+"
-            r"(?:데이트\s*)?(?:코스|일정|플랜)(?:을|를)?\s*"
-            r"(?:짜|만들어|추천해|계획해)\s*(?:줘요?|주세요|보자|줄래요?)[.!]*",
-            rest,
-        )
-        if not match:
-            return None
+        sequence, fields, excluded = parsed
         area = fields.get("region") or context.get("region") or ""
         if not fields.get("region") and "region" in uncertain_fields(context):
             return None
         if not fields.get("date") and not context.get("date"):
             return None
-        goals = category_goals(match["list"].strip(), area, qualified=True)
+        goals = category_goals(sequence, area, qualified=True)
         preferences = [f"{g['qualifier']} {g['target']}" for g in goals if "qualifier" in g]
         if preferences:
             fields["requirements"] = ", ".join(preferences)
@@ -762,7 +813,19 @@ def ready_route(route, body, context, today, proposal=None):
         return TurnPlan(act="information", operation="answer", answer=route.kind)
     if route.kind == "cancel":
         return TurnPlan(act="request", operation="cancel", pending="resolve")
-    if route.kind == "edit" and not (body.selected_places or body.chosen_places or body.brief):
+    if route.kind == "edit" and not (body.selected_places or body.brief):
+        if body.chosen_places:
+            if (
+                not proposal
+                or (context.get("turn_engine") or {}).get("pending")
+                or (context.get("dialogue") or {}).get("pending")
+                or any(
+                    not p.destination or p.destination not in {a.place for a in proposal.activities}
+                    for p in body.chosen_places
+                )
+            ):
+                return None
+            return place_replacement(latest, proposal, context)
         if not (
             (context.get("turn_engine") or {}).get("pending")
             or (context.get("dialogue") or {}).get("pending")

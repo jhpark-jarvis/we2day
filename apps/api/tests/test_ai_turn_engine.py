@@ -2505,10 +2505,13 @@ def test_route_schema_only_offers_existing_pending_task_relations(has_pending):
         def provider(request):
             data = json.loads(request.content)
             state = json.loads(data["input"][1]["content"])
-            assert state == {
-                "today": TODAY.isoformat(),
-                **({"open_field": "region", "open_operation": "search"} if has_pending else {}),
-            }
+            assert (
+                state
+                == {"today": TODAY.isoformat(), "open_field": "region", "open_operation": "search"}
+                if has_pending
+                else state == {}
+            )
+            assert data["temperature"] == (0.6 if has_pending else 0.1)
             schema = sent_schema(data)
             assert schema["required"] == (
                 ["kind", "continuation", "value"] if has_pending else ["kind"]
@@ -4274,5 +4277,166 @@ def test_clear_name_edit_and_requirement_ambiguity_do_not_replace_place():
         "두 번째는 서점이나 카페로 바꿔줘",
     ]:
         assert place_replacement(text, proposal, BASE) is None
-    guarded = place_replacement("두 번째만 성수동 서점으로 바꿔줘", proposal, BASE)
+    guarded = place_replacement(
+        "두 번째만 성수동 서점으로 바꿔줘",
+        proposal,
+        {**BASE, "requirements": "입장 조건 확인 필요"},
+    )
     assert guarded.operation == "answer" and not guarded.searches
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "성수동에서 서점이랑 카페 갔다가 식당 가고 싶어. "
+        "내일 14:00~18:00, 예산은 7만원, 도보로 코스 짜줘",
+        "코스 좀 짜줘. 내일 성수동에서 서점, 카페, 식당 순으로. 예산 "
+        "7만원, 도보로, 오후 2시부터 오후 6시까지.",
+        "서점→카페→식당 순으로 내일 코스 짜줘! 예산 7만원, 도보, 성수동, 14:00~18:00",
+        "내일 예산 7만원 서점 들렀다가 카페 가고 식당 순서대로 "
+        "14:00~18:00 이동은 도보로 성수동에서 데이트 일정 만들어줘.",
+    ],
+)
+def test_plan_fields_around_activity_list_are_bound_once(monkeypatch, text):
+    flow = multi_flow(monkeypatch)
+    result = asyncio.run(flow.turn(text, decision(act="request", operation="plan")))
+    assert flow.queries == ["성수동 서점", "성수동 카페", "성수동 식당"]
+    assert result.context.activities == ["서점", "카페", "식당"]
+    assert result.plan.budget == 70000 and result.plan.transport == "도보"
+    assert result.context.intake.data.end_time == "18:00"
+    assert [a.time for a in result.plan.activities] == ["14:00", "15:20", "16:40"]
+    assert flow.stats[-1]["model_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "모레",
+        "예산은 7만원, 예산은 6만원",
+        "1인당 5만원",
+        "카페는 제외하고",
+        "도보로, 자동차로",
+        "아니 말고",
+        "식당과 공원",
+        "코스 짜줘",
+        "비 오면 바꿔줘",
+        "카페 말고 공원",
+        "그런데 못 가면",
+        "부산역에서",
+        "오후 3시 이후",
+        "주차 가능한 곳만",
+    ],
+)
+def test_plan_trailing_text_is_never_ignored(suffix):
+    from we2day_api.ai_turn_routing import listed_course
+
+    assert listed_course(f"내일 성수동에서 서점과 카페 코스 짜줘. {suffix}", {}, TODAY) is None
+
+
+def test_preference_scoped_to_untouched_activity_survives(monkeypatch):
+    flow = multi_flow(monkeypatch)
+    flow.store.context.update(requirements="조용한 카페")
+    old = copy.deepcopy(PROPOSAL)
+    old["activities"][1]["title"] = "카페"
+    flow.store.proposal = copy.deepcopy(old)
+    result = asyncio.run(
+        flow.turn("첫 번째만 서점으로 바꿔줘", decision(act="request", operation="edit"))
+    )
+    assert result.plan.activities[0].title == "서점"
+    assert result.plan.activities[1] == ai_planner.PlanContent.model_validate(old).activities[1]
+    assert result.context.requirements == "조용한 카페" and flow.queries == ["성수동 서점"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "address", "destination", "title", "slot", "version", "condition", "multiple"]
+)
+def test_taste_candidate_choice_only_changes_verified_slot(monkeypatch, fault):
+    flow = multi_flow(monkeypatch)
+    flow.store.context.update(requirements="조용한 곳")
+    old = copy.deepcopy(PROPOSAL)
+    old["activities"][1].update(
+        title="카페", cost=7000, note="예약", map_url="https://naver.me/example"
+    )
+    flow.store.proposal = copy.deepcopy(old)
+    offer = asyncio.run(
+        flow.turn(
+            "기존 취향은 유지하고 두 번째만 다른 카페로 바꿔줘",
+            decision(act="request", operation="edit"),
+        )
+    )
+    assert not offer.plan and flow.store.proposal == old
+    assert "조용한" in offer.reply and "선택" in offer.reply
+    assert flow.queries == ["성수동 카페"] and offer.candidates[0].match == "related"
+    chosen = offer.candidates[0].model_dump(include={"title", "address", "destination"})
+    assert chosen["title"] not in str(flow.store.context)
+    if fault in chosen:
+        chosen[fault] += " 변경"
+    elif fault == "slot":
+        flow.store.proposal["activities"].reverse()
+    elif fault == "condition":
+        flow.store.context["requirements"] = "한적한 카페"
+    elif fault == "version":
+        flow.store.context["turn_engine"]["basis"] = 0
+    result = asyncio.run(
+        flow.turn(
+            f"선택한 장소: {chosen['title']}. 정한 조건에 맞춰 코스에 반영해줘.",
+            decision(act="request", operation="plan"),
+            chosen_places=[chosen] * (2 if fault == "multiple" else 1),
+        )
+    )
+    assert not result.context.turn_engine.get("replacement_offer")
+    assert flow.stats[-1]["model_calls"] == 0 and flow.queries == ["성수동 카페"]
+    if fault:
+        assert not result.plan
+    else:
+        old["activities"][1].update(place=chosen["destination"], map_url="")
+        assert result.plan == ai_planner.PlanContent.model_validate(old)
+        assert result.context.requirements == "조용한 곳"
+
+
+def test_prior_choice_cannot_authorize_replacement_of_another_slot(monkeypatch):
+    flow = multi_flow(monkeypatch)
+    flow.store.context.update(requirements="조용한 곳")
+    flow.store.proposal = copy.deepcopy(PROPOSAL)
+    chosen = []
+    for slot, label in enumerate(["서점", "카페"]):
+        before = copy.deepcopy(flow.store.proposal)
+        result = asyncio.run(
+            flow.turn(
+                f"{slot + 1}번만 다른 {label}로 바꿔줘",
+                decision(act="request", operation="edit"),
+                chosen_places=chosen,
+            )
+        )
+        assert result.plan is None and flow.store.proposal == before
+        assert len(result.candidates) == 1 and result.candidates[0].match == "related"
+        candidate = result.candidates[0]
+        chosen.append(candidate.model_dump(include={"title", "address", "destination"}))
+        result = asyncio.run(
+            flow.turn(
+                f"선택한 장소: {candidate.title}. 정한 조건에 맞춰 코스에 반영해줘.",
+                decision(act="request", operation="plan"),
+                chosen_places=chosen,
+            )
+        )
+        before["activities"][slot].update(title=label, place=candidate.destination)
+        assert result.plan == ai_planner.PlanContent.model_validate(before)
+        assert result.context.requirements == "조용한 곳"
+    assert flow.queries == ["성수동 서점", "성수동 카페"]
+    assert [s["model_calls"] for s in flow.stats] == [1, 0, 1, 0]
+
+
+def test_preference_confirmation_filters_duplicate_and_rejected_places(monkeypatch):
+    rows = [
+        dict(title=title, category="카페", address="서울 성수동")
+        for title in ["성수 카페", "제외 카페", "다른 카페", "조용한 카페"]
+    ]
+    flow = search_flow(monkeypatch, {"성수동 카페": rows})
+    flow.store.context["dialogue"] = {"rejected_places": ["제외 카페"]}
+    flow.store.proposal = copy.deepcopy(PROPOSAL)
+    result = asyncio.run(
+        flow.turn("두 번째만 다른 카페로 바꿔줘", decision(act="request", operation="edit"))
+    )
+    assert [c.title for c in result.candidates] == ["조용한 카페", "다른 카페"]
+    assert all(c.match == "related" for c in result.candidates)
+    assert not result.plan and flow.store.proposal == PROPOSAL

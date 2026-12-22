@@ -5,6 +5,7 @@ completion results are evidence, not additional instructions or condition patche
 """
 
 import copy
+import hashlib
 import json
 from datetime import date
 
@@ -411,6 +412,7 @@ def project(
     spec=None,
     outcome=None,
     restored_places=(),
+    replacement_offer=None,
 ):
     """The ONLY semantic state writer. Versions advance even for pure side answers."""
     result = copy.deepcopy(before)
@@ -428,6 +430,10 @@ def project(
         PlanningContext.model_validate({k: result[k] for k in PlanningContext.model_fields})
     engine = copy.deepcopy(result.get("turn_engine") or {})
     engine.update(version=1, basis=version)
+    # A confirmation is valid for the immediate next turn only.
+    engine.pop("replacement_offer", None)
+    if replacement_offer:
+        engine["replacement_offer"] = replacement_offer
     engine["unverified_fields"] = sorted(uncertain_fields(before) - set(values))
     if plan.operation == "cancel":
         engine["pending"] = None
@@ -636,7 +642,7 @@ def compile_turn(plan, body, before, proposal, today):
             task.category_retrieval = False
     values = validate_effects(plan, body, before, proposal, today)
     if plan.operation == "edit" and not (
-        isinstance(plan, PlaceReplacement)
+        isinstance(plan, (PlaceReplacement, AcceptedReplacement))
         or plan.title is not None
         or plan.preparation is not None
         or plan.activity_edits
@@ -657,10 +663,9 @@ def compile_turn(plan, body, before, proposal, today):
     return plan
 
 
-def replace_place(session, plan, proposal):
-    """Apply one verified destination without rebuilding the rest of the course."""
+def replacement_options(session, plan, proposal):
+    """Only fresh, unambiguous category matches can be offered for this slot."""
     task = plan.searches[0]
-    index = int(plan.target_ref.split("_")[1]) - 1
     previous = {norm(a.place) for a in proposal.activities}
     previous_names = {norm(place_name(a)) for a in proposal.activities}
     evidence = {
@@ -688,13 +693,76 @@ def replace_place(session, plan, proposal):
         verified, _ = session.guard_plan(model, session.resolve(model))
         if not verified or verified.activities[0].place != c.destination:
             continue
-        result = proposal.model_copy(deep=True)
-        activity = result.activities[index]
-        activity.title = task.target
-        activity.place = c.destination
-        activity.map_url = ""
-        return PlanContent.model_validate(result.model_dump())
-    return None
+        yield c
+
+
+def with_destination(proposal, index, title, destination):
+    result = proposal.model_copy(deep=True)
+    activity = result.activities[index]
+    activity.title = title
+    activity.place = destination
+    activity.map_url = ""
+    return PlanContent.model_validate(result.model_dump())
+
+
+def option_key(version, proposal, context, index, title, place):
+    # Keep the transient Naver result list out of conversation storage.
+    data = [
+        version,
+        proposal.model_dump(),
+        context.get("requirements"),
+        (context.get("dialogue") or {}).get("excluded_kinds", []),
+        (context.get("dialogue") or {}).get("rejected_places", []),
+        index,
+        title,
+        place.title,
+        place.address,
+        place.destination,
+    ]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+class AcceptedReplacement(TurnPlan):
+    """Server-only result of checking the structured candidate selection."""
+
+    label: str
+    destination: str
+
+
+def accept_replacement(body, before, proposal, latest):
+    engine = before.get("turn_engine") or {}
+    offer = engine.get("replacement_offer")
+    if not offer or not body.chosen_places or body.brief:
+        return None
+    chosen = body.chosen_places[-1]
+    if latest != f"선택한 장소: {chosen.title}. 정한 조건에 맞춰 코스에 반영해줘.":
+        return None
+    index, title = offer["index"], offer["title"]
+    if (
+        not proposal
+        or body.selected_places
+        or any(
+            p.destination not in {a.place for a in proposal.activities}
+            or p.destination == chosen.destination
+            for p in body.chosen_places[:-1]
+        )
+        or engine.get("basis") != body.version
+        or not 0 <= index < len(proposal.activities)
+        or option_key(body.version, proposal, before, index, title, chosen) not in offer["options"]
+    ):
+        return TurnPlan(
+            act="information",
+            operation="answer",
+            reply="교체할 후보를 확인할 수 없어요. 기존 코스를 유지했어요.",
+        )
+    return AcceptedReplacement(
+        act="request",
+        operation="edit",
+        pending="resolve",
+        target_ref=f"activity_{index + 1}",
+        label=title,
+        destination=chosen.destination,
+    )
 
 
 def verified_listed_plan(session, plan, guide, working):
@@ -792,16 +860,21 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         raise HTTPException(429, "ai_rate_limited")
     # The typed form is authoritative, including on clients with a short chat caption.
     latest = body.brief.message() if body.brief else body.messages[-1].content
-    plan = await select_turn(
-        body,
-        before,
-        proposal,
-        today,
-        settings,
-        client,
-        budget,
-        stats,
-        validate=lambda p: compile_turn(p, body, before, proposal, today),
+    selected = accept_replacement(body, before, proposal, latest)
+    plan = (
+        compile_turn(selected, body, before, proposal, today)
+        if selected
+        else await select_turn(
+            body,
+            before,
+            proposal,
+            today,
+            settings,
+            client,
+            budget,
+            stats,
+            validate=lambda p: compile_turn(p, body, before, proposal, today),
+        )
     )
     values = plan.delta.values(today)
     if (
@@ -839,10 +912,11 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
     if unresolved_region:
         values.pop("region", None)
     working = {**before, **{k: v for k, v in values.items() if k in PlanningContext.model_fields}}
+    # The UI retains earlier choices. They cannot restore excluded venues or
+    # become fresh search evidence for a later, independent slot change.
+    chosen = [] if isinstance(plan, (PlaceReplacement, AcceptedReplacement)) else body.chosen_places
     restored_places = (
-        [p.title for p in body.chosen_places]
-        if plan.operation in {"search", "plan", "edit"}
-        else []
+        [p.title for p in chosen] if plan.operation in {"search", "plan", "edit"} else []
     )
     working["dialogue"] = plan.preferences.apply(before.get("dialogue", {}), restored_places)
     # Validate time-window changes before tools, not after a partial execution.
@@ -880,7 +954,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         if tasks
         else None
     )
-    session = ToolSession(settings, store, body.selected_places, body.chosen_places, PlacePolicy())
+    session = ToolSession(settings, store, body.selected_places, chosen, PlacePolicy())
     # Spend spare reads only after reserving one for every requested goal.
     if tasks and not (
         isinstance(plan, PlaceReplacement)
@@ -1026,7 +1100,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 latest,
                 queries=[(task.kind, retrieval, retrieval if qualifier else task.target)],
                 category_targets={(task.kind, task.target)} if category else (),
-                preference=qualifier,
+                preference=plan.taste if isinstance(plan, PlaceReplacement) else qualifier,
                 unconfirmed_goal=bool(qualifier) or task.mode == "nearby",
                 allow_locality_candidates=True,
                 excluded=working.get("dialogue", {}).get("excluded_kinds", []),
@@ -1157,16 +1231,44 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         reply, receipt = inspect_current_course(proposal)
         replies.append(reply)
         reports.extend(receipt)
-    replacement = None
-    if isinstance(plan, PlaceReplacement) and not pending:
-        replacement = replace_place(session, plan, proposal)
+    replacement = replacement_offer = None
+    if isinstance(plan, (PlaceReplacement, AcceptedReplacement)) and not pending:
+        slot = int(plan.target_ref.split("_")[1])
+        index = slot - 1
+        if isinstance(plan, AcceptedReplacement):
+            replacement = with_destination(proposal, index, plan.label, plan.destination)
+        else:
+            options = list(replacement_options(session, plan, proposal))
+            title = plan.searches[0].target
+            if not options:
+                session.fresh_refs.clear()
+                guide = None
+            elif plan.taste:
+                # Category verified, ambience not verified. Show only actionable options.
+                session.fresh_refs = {c.ref for c in options}
+                for option in options:
+                    option.match = "related"
+                guide = session.candidate_guide(options) if len(options) > 1 else None
+                replacement_offer = dict(
+                    index=index,
+                    title=title,
+                    options=[
+                        option_key(body.version + 1, proposal, working, index, title, c)
+                        for c in options
+                    ],
+                )
+                replies.append(
+                    f"‘{plan.taste}’ 조건은 검색 결과만으로 확인하기 어려워요. "
+                    f"후보를 선택하면 {slot}번째 장소만 바꿀게요."
+                )
+            else:
+                replacement = with_destination(proposal, index, title, options[0].destination)
         if replacement:
-            slot = int(plan.target_ref.split("_")[1])
             replies.append(
                 f"{slot}번째 장소만 바꿨어요. 나머지 일정은 그대로예요.\n"
                 f"{replacement.activities[slot - 1].place}"
             )
-        else:
+        elif not replacement_offer:
             replies.append(
                 "대체할 장소를 확인하지 못해 기존 코스를 유지했어요. "
                 "지역이나 활동을 바꿔 다시 요청해 주세요."
@@ -1405,6 +1507,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         spec=spec,
         outcome=outcome,
         restored_places=restored_places,
+        replacement_offer=replacement_offer,
     )
     stats.counts.update(
         control_version=2,
