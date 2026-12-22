@@ -15,7 +15,7 @@ from we2day_api.ai_edits import targets
 from we2day_api.ai_model import structured_parameters
 from we2day_api.ai_place_policy import LABELS, WORDS, norm, relational_area
 from we2day_api.ai_runtime import bounded_response
-from we2day_api.ai_turn_contract import DateSpec, Delta, Strict, TurnPlan
+from we2day_api.ai_turn_contract import DateSpec, Delta, Strict, TurnPlan, uncertain_fields
 from we2day_api.ai_wire import inference_usage, responses_inputs, responses_result
 from we2day_api.prompt_bundle import PROMPT
 
@@ -245,6 +245,11 @@ def region_goals(text, region):
         "",
         remainder,
     ).strip(" .!")
+    return category_goals(remainder, region)
+
+
+def category_goals(remainder, region):
+    """Consume the whole list, in order, using the existing search vocabulary."""
     words = {word: kind for kind, names in WORDS.items() for word in names}
     # Short meal nouns are whole tokens only, never substring matches in names.
     words.update(dict.fromkeys(("밥", "아침", "브런치"), "restaurant"))
@@ -447,14 +452,88 @@ def activity_clock_edit(text, proposal):
     )
 
 
+SINGLE_DATE = (
+    r"(?P<date>오늘|내일|모레|(?:이번|다음)\s*주\s*[월화수목금토일]요일|"
+    r"20\d{2}-\d{2}-\d{2}|20\d{2}년\s*\d{1,2}월\s*\d{1,2}일)"
+)
+
+
+class ListedCourse(TurnPlan):
+    """Server-only provenance for exhaustive, typed activity lists."""
+
+
+def listed_course(text, context, today, brief=None):
+    """Only bind arguments of a plan already authorized by routing or the form."""
+    window = (context.get("intake") or {}).get("data") or {}
+    if (
+        context.get("requirements")
+        or window.get("start_time")
+        or window.get("end_time")
+        or uncertain_fields(context) - {"region"}
+    ):
+        return None
+    delta = Delta()
+    if brief:
+        if (
+            not brief.date
+            or brief.recommend
+            or brief.requirements
+            or brief.start_time
+            or brief.end_time
+            or not 2 <= len(brief.activities) <= 4
+        ):
+            return None
+        area = brief.region
+        goals = category_goals(", ".join(brief.activities), area)
+        if [g["target"] for g in goals] != brief.activities:
+            return None
+    else:
+        if len(text) > 180:
+            return None
+        match = re.fullmatch(
+            rf"(?:{SINGLE_DATE}(?:에|에는)?\s+)?"
+            rf"(?:{PUBLIC_AREA}(?:에서|에)?\s+)?"
+            r"(?P<list>[가-힣 ,→]+?)(?:\s*(?:순서로|순으로|순서대로|로))?\s+"
+            r"(?:데이트\s*)?(?:코스|일정|플랜)(?:을|를)?\s*"
+            r"(?:짜|만들어|추천해|계획해)\s*(?:줘요?|주세요|보자|줄래요?)[.!]*",
+            text.strip(),
+        )
+        if not match:
+            return None
+        area = match["area"] or context.get("region") or ""
+        if not match["area"] and "region" in uncertain_fields(context):
+            return None
+        if match["date"]:
+            parsed, question = date_value(match["date"], today)
+            if question or not parsed or parsed < today.isoformat():
+                return None
+            delta.date = DateSpec(mode="absolute", value=parsed, source=match["date"])
+        elif not context.get("date"):
+            return None
+        goals = category_goals(match["list"].strip(), area)
+        delta.activities = [g["target"] for g in goals]
+        delta.region = match["area"]
+        delta.evidence = text
+    if (
+        not re.fullmatch(PUBLIC_AREA, area)
+        or ambiguous_area(area)
+        or not goals
+        or len({g["kind"] for g in goals}) != len(goals)
+        or context.get("activities")
+        and context["activities"] != [g["target"] for g in goals]
+    ):
+        return None
+    return ListedCourse(
+        act="request", operation="plan", delta=delta, searches=goals, pending="resolve"
+    )
+
+
 def simple_date_plan(text, today):
     """Bind a single date only after the model selected course creation."""
     if len(text) > 100:
         return None
     match = re.fullmatch(
-        r"(?P<date>오늘|내일|모레|(?:이번|다음)\s*주\s*[월화수목금토일]요일|"
-        r"20\d{2}-\d{2}-\d{2}|20\d{2}년\s*\d{1,2}월\s*\d{1,2}일)"
-        r"(?:에|에는|로|은|는)?\s*(?:우리\s*)?(?:같이\s*)?"
+        SINGLE_DATE + r"(?:에|에는|로|은|는)?\s*(?:우리\s*)?(?:같이\s*)?"
         r"(?:데이트(?:\s*(?:코스|일정|계획|플랜))?|코스|플랜|일정)(?:를|을)?"
         r"\s*(?:같이\s*|함께\s*)?(?:짜|만들어|세워|계획해|추천해|하|해)"
         r"\s*(?:보자|볼까|자|줘|줘요|주세요|줄래|줄래요|요)?[.?!~]*",
@@ -508,15 +587,16 @@ def ready_route(route, body, context, today, proposal=None):
         return TurnPlan(act="information", operation="answer", reply=reply, display_action=action)
     if route.kind == "plan" and not (
         proposal
-        or body.brief
         or body.selected_places
         or body.chosen_places
-        or context.get("activities")
         or context.get("place_search")
         or (context.get("turn_engine") or {}).get("pending")
         or (context.get("dialogue") or {}).get("pending")
     ):
-        return simple_date_plan(latest, today)
+        if not body.brief and not context.get("activities"):
+            if direct := simple_date_plan(latest, today):
+                return direct
+        return listed_course(latest, context, today, body.brief)
     if route.kind == "choice_plan":
         return TurnPlan(act="request", operation="plan", pending="resolve")
     if route.kind in {"status", "help", "topic", "map", "write_limit"}:

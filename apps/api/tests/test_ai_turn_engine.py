@@ -3914,3 +3914,158 @@ def test_multi_goal_direct_search_preserves_scope(text, goals):
 
     plan = explicit_place_search(text)
     assert ([task.target for task in plan.searches] if plan else []) == goals
+
+
+@pytest.mark.parametrize(
+    "text, labels, day",
+    [
+        (
+            "성수동에서 서점, 카페, 식당 순서로 데이트 코스를 짜줘.",
+            ["서점", "카페", "식당"],
+            BASE["date"],
+        ),
+        ("카페랑 서점 순으로 코스 만들어 주세요", ["카페", "서점"], BASE["date"]),
+        (
+            "내일 도서관 → 공원 → 영화 → 식당 순서대로 데이트 일정 짜줘",
+            ["도서관", "공원", "영화", "식당"],
+            "2026-11-07",
+        ),
+        ("성수동에서 식당과 공원 데이트 플랜 추천해줘", ["식당", "공원"], BASE["date"]),
+        (None, ["카페", "서점"], BASE["date"]),
+    ],
+)
+def test_listed_course_binds_actual_places_in_requested_order(monkeypatch, text, labels, day):
+    pages = {
+        f"성수동 {label}": [
+            dict(
+                title=f"예시 {label}{j}",
+                category=label,
+                address=f"서울 성수동 {i}-{j}",
+                mapx=str(127 + x),
+                mapy="37.5",
+            )
+            for j, x in enumerate([0.1 * (i + 1), 0.001 * i])
+        ]
+        for i, label in enumerate(labels)
+    }
+    flow = search_flow(monkeypatch, pages, requirements="")
+    flow.store.context["activities"] = []
+    options = {}
+    if not text:
+        flow.store.context = {}  # First form submission has no saved region.
+        options["brief"] = {**BASE, "requirements": "", "activities": labels}
+    result = asyncio.run(
+        flow.turn(text or "코스 만들기", decision(act="request", operation="plan"), **options)
+    )
+    assert result.plan and result.candidate_guide
+    assert result.plan.date == day and result.plan.transport == BASE["transport"]
+    assert result.plan.budget == BASE["budget"] and result.context.activities == labels
+    assert [a.title for a in result.plan.activities] == labels
+    assert [a.place for a in result.plan.activities] == [
+        next(c.destination for c in result.candidates if c.ref == ref and c.match == "direct")
+        for ref in result.candidate_guide.ordered
+    ]
+    assert all(a.time is None and a.cost is None for a in result.plan.activities)
+    assert flow.stats[-1]["model_calls"] == (1 if text else 0)
+    assert flow.stats[-1]["direct_verified_plans"] == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "내일 말고 모레 성수동에서 카페, 식당 코스 짜줘",
+        "오늘 두 시에 카페와 서점 코스 짜줘",
+        "성수동에서 조용한 카페, 식당 순으로 코스 짜줘",
+        "성수동에서 카페 말고 식당, 서점 코스 짜줘",
+        "서울숲 근처에서 카페와 도서관 코스 짜줘",
+        "성수동에서 식당과 카페 후보만 찾아줘",
+        "영화, 카페, 서점, 도서관, 공원 순서로 코스 짜줘",
+        "도서관, 카페, 도서관 순서로 코스 짜줘",
+        "도서관, 카페, 커피 순서로 코스 짜줘",
+        "내일 3만원 예산으로 서점과 카페 코스 짜줘",
+        "카페랑 서점 순서로 코스 짜줘. 비 오면 실내로",
+        "2026-02-30 서점, 공원 코스 짜줘",
+        "집 근처 서점과 카페 코스 추천해줘",
+        "오후두시 카페랑 식당 코스 짜줘",
+    ],
+)
+def test_listed_course_requires_complete_coverage(text):
+    from we2day_api.ai_turn_routing import listed_course
+
+    context = {**BASE, "requirements": "", "activities": [], "turn_engine": {}}
+    assert listed_course(text, context, TODAY) is None
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"requirements": "실내 위주"},
+        {"intake": {"data": {"end_time": "16:00"}}},
+        {"activities": ["볼링"]},
+        {"turn_engine": {"unverified_fields": ["region"]}},
+        {"turn_engine": {"pending": {"field": "date", "resume": "plan"}}},
+        {"place_search": {"targets": [{"query": "공원"}]}},
+        {"date": None},
+    ],
+)
+def test_listed_course_respects_other_conditions(context):
+    from we2day_api.ai_turn_routing import Route, ready_route
+
+    body = ai_planner.ChatInput(
+        messages=[ai_planner.Message(role="user", content="카페, 식당 코스 짜줘")]
+    )
+    base = {**BASE, "requirements": "", "activities": [], "turn_engine": {}}
+    assert ready_route(Route(kind="plan"), body, {**base, **context}, TODAY) is None
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "not_listed",
+        "stale",
+        "related",
+        "related_row",
+        "wrong_kind",
+        "wrong_group",
+        "duplicate",
+        "unavailable",
+    ],
+)
+def test_listed_course_rejects_unverified_assignments(fault):
+    from test_ai_tools import session
+
+    from we2day_api.ai_turn_engine import verified_listed_plan
+    from we2day_api.ai_turn_routing import listed_course
+
+    context = {**BASE, "requirements": "", "activities": [], "turn_engine": {}}
+    plan = listed_course("도서관, 카페 순서로 코스 짜줘", context, TODAY)
+    s = session()
+    s.operation = "plan"
+    s.requested_activities = [t.target for t in plan.searches]
+    s.activity_limit = 2
+    for i, task in enumerate(plan.searches):
+        candidate = s.add(
+            f"가상 {task.target}", "서울 성수동", "naver", coordinates=(127 + i / 100, 37.5)
+        )
+        s.candidate_kinds[candidate.ref] = task.kind
+        s.fresh_refs.add(candidate.ref)
+        s.searches[json.dumps({"area": "성수동", "query": task.target})] = [candidate.evidence()]
+    guide = s.candidate_guide(s.visible_candidates())
+    assert verified_listed_plan(s, plan, guide, context)
+    if fault == "not_listed":
+        plan = TurnPlan.model_validate(plan.model_dump())
+    elif fault == "stale":
+        s.fresh_refs.remove("p1")
+    elif fault == "related":
+        s.candidates["p1"].match = "related"
+    elif fault == "related_row":
+        next(iter(s.searches.values()))[0]["match"] = "related"
+    elif fault == "wrong_kind":
+        s.candidate_kinds["p1"] = "cafe"
+    elif fault == "wrong_group":
+        s.searches = dict(reversed(list(s.searches.items())))
+    elif fault == "duplicate":
+        guide.ordered = ["p2", "p2"]
+    else:
+        guide = None
+    assert verified_listed_plan(s, plan, guide, context) is None

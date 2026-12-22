@@ -34,8 +34,16 @@ from we2day_api.ai_saved_schedule import ScheduleRead, read_schedule
 from we2day_api.ai_search_spec import SearchSpec, SearchTarget, anchor_key, broad_goal, place_name
 from we2day_api.ai_state import advance_context
 from we2day_api.ai_tool_runtime import execute_batch, prepare_place_reads
-from we2day_api.ai_tools import PlanningContext, StoredContext, ToolSession, check_course
+from we2day_api.ai_tools import (
+    ModelActivity,
+    ModelPlan,
+    PlanningContext,
+    StoredContext,
+    ToolSession,
+    check_course,
+)
 from we2day_api.ai_turn_contract import Delta, ReadTask, SearchTask, TurnPlan, uncertain_fields
+from we2day_api.ai_turn_routing import ListedCourse
 from we2day_api.ai_turn_selector import select_turn
 from we2day_api.plans import Activity, PlanContent
 
@@ -139,7 +147,7 @@ def activity_searches(activities):
 def validate_effects(plan, body, before, proposal, today):
     """Pure semantic firewall. No IO or mutations, even for a rejected batch."""
     values = plan.delta.values(today)
-    latest = body.messages[-1].content
+    latest = body.brief.message() if body.brief else body.messages[-1].content
     if values and not body.brief:
         # A literal region carries its own provenance; do not require the model to
         # duplicate that quote in a second field. Other changes still need evidence.
@@ -647,6 +655,42 @@ def compile_turn(plan, body, before, proposal, today):
     return plan
 
 
+def verified_listed_plan(session, plan, guide, working):
+    """Bind one direct result per explicit activity, then run normal course guards."""
+    if not isinstance(plan, ListedCourse) or not guide:
+        return None
+    refs = guide.ordered  # Never use the order-changing preview to build a draft.
+    tasks = plan.searches
+    if (
+        not 2 <= len(tasks) <= 4
+        or len(refs) != len(tasks)
+        or len(session.searches) != len(tasks)
+        or len(set(refs)) != len(tasks)
+    ):
+        return None
+    activities = []
+    for task, ref, hits in zip(tasks, refs, session.searches.values(), strict=True):
+        candidate = session.candidates.get(ref)
+        if (
+            not candidate
+            or candidate.source != "naver"
+            or candidate.match != "direct"
+            or not candidate.destination
+            or ref not in session.fresh_refs
+            or session.candidate_kinds.get(ref) != task.kind
+            or not any(item["ref"] == ref and item.get("match") == "direct" for item in hits)
+        ):
+            return None
+        activities.append(ModelActivity(title=task.target, place_ref=ref))
+    draft = ModelPlan(
+        title=f"{working['region']} {' · '.join(t.target for t in tasks)} 데이트",
+        date=working["date"],
+        activities=activities,
+    )
+    resolved, _ = session.guard_plan(draft, session.resolve(draft))
+    return resolved
+
+
 def verified_single_plan(session, tasks, working, body, proposal, plan_mode, changes=None):
     """Resolve a single unambiguous destination without asking for another plan.
 
@@ -700,6 +744,8 @@ def verified_single_plan(session, tasks, working, body, proposal, plan_mode, cha
 async def run_turn(body, before, proposal, today, settings, store, client, budget, stats, api):
     if not await store.rpc("reserve_ai_planner_request"):
         raise HTTPException(429, "ai_rate_limited")
+    # The typed form is authoritative, including on clients with a short chat caption.
+    latest = body.brief.message() if body.brief else body.messages[-1].content
     plan = await select_turn(
         body,
         before,
@@ -718,7 +764,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         and before.get("region")
         and any(
             task.area == before["region"]
-            and norm(task.area) in norm(body.messages[-1].content)
+            and norm(task.area) in norm(latest)
             and not private_anchor(task.area)
             and not relational_area(task.area)
             for task in plan.searches
@@ -732,7 +778,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         if len(areas) == 1:
             explicit_area = next(iter(areas))
             if (
-                norm(explicit_area) in norm(body.messages[-1].content)
+                norm(explicit_area) in norm(latest)
                 and not private_anchor(explicit_area)
                 and not relational_area(explicit_area)
             ):
@@ -883,9 +929,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             if unresolved_basis or relational_area(search_area):
                 search_area = ""
             explicit_area_now = (
-                task.area
-                and not relational_area(task.area)
-                and norm(task.area) in norm(body.messages[-1].content)
+                task.area and not relational_area(task.area) and norm(task.area) in norm(latest)
             )
             if task.anchor_ref and not unresolved_basis and not explicit_area_now:
                 anchor = proposal.activities[int(task.anchor_ref.split("_")[1]) - 1]
@@ -930,7 +974,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             )
             policy = PlacePolicy(
                 scope,
-                body.messages[-1].content,
+                latest,
                 queries=[(task.kind, retrieval, retrieval if qualifier else task.target)],
                 category_targets={(task.kind, task.target)} if category else (),
                 preference=qualifier,
@@ -1051,7 +1095,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         else:
             reply, receipt = await read_plan(
                 {"title": query.title, "plan_id": query.plan_id},
-                body.messages[-1].content,
+                latest,
                 before,
                 body.version,
                 today,
@@ -1117,47 +1161,9 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 session.initial_activities = body.brief.activities
                 if not body.brief.recommend:
                     session.activity_limit = len(body.brief.activities)
-            state = DialogueState(intent="plan")
-            directive = Directive(state, scope, intent="plan")
-            messages = [
-                {"role": "system", "content": api.SYSTEM},
-                {
-                    "role": "user",
-                    "content": model_context(
-                        StoredContext.model_validate(working),
-                        scope,
-                        directive,
-                        session,
-                        len(body.selected_places),
-                        today,
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": json.dumps(
-                        {
-                            "approved_operation": "plan",
-                            "plan_mode": plan.plan_mode,
-                            "activity_targets": [t.target for t in tasks],
-                            **(
-                                {"shorter_straight_line_option_in_requested_order": guide.ordered}
-                                if guide
-                                and len(guide.ordered) == len(tasks)
-                                and not (proposal or body.chosen_places or body.selected_places)
-                                and all(
-                                    session.candidates[r].match == "direct" for r in guide.ordered
-                                )
-                                else {}
-                            ),
-                            "current_proposal": proposal.model_dump() if proposal else None,
-                            "current_request": body.messages[-1].content,
-                        },
-                        ensure_ascii=False,
-                    ),
-                },
-            ]
-            # No next tool loop: direct_final only permits a structured final answer.
-            replacement = verified_single_plan(
+            replacement = verified_listed_plan(
+                session, plan, guide, working
+            ) or verified_single_plan(
                 session, tasks, working, body, proposal, plan.plan_mode, values
             )
             offer_choices = replacement is None and stats.counts["model_calls"] >= 3 and tasks
@@ -1167,6 +1173,44 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 replies.append(candidate_reply(session))
                 replies.append("코스에 넣을 장소를 선택해 주세요.")
             elif replacement is None:
+                hint = {}
+                if (
+                    guide
+                    and len(guide.ordered) == len(tasks)
+                    and not (proposal or body.chosen_places or body.selected_places)
+                    and all(session.candidates[r].match == "direct" for r in guide.ordered)
+                ):
+                    hint["shorter_straight_line_option_in_requested_order"] = guide.ordered
+                state = DialogueState(intent="plan")
+                directive = Directive(state, scope, intent="plan")
+                messages = [
+                    {"role": "system", "content": api.SYSTEM},
+                    {
+                        "role": "user",
+                        "content": model_context(
+                            StoredContext.model_validate(working),
+                            scope,
+                            directive,
+                            session,
+                            len(body.selected_places),
+                            today,
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {
+                                "approved_operation": "plan",
+                                "plan_mode": plan.plan_mode,
+                                "activity_targets": [t.target for t in tasks],
+                                **hint,
+                                "current_proposal": proposal.model_dump() if proposal else None,
+                                "current_request": latest,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    },
+                ]
                 answer = await api.complete(
                     settings, messages, session, client=client, budget=budget, stats=stats, io=io
                 )
@@ -1276,7 +1320,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
     if pending:
         prior = (before.get("turn_engine") or {}).get("pending") or {}
         original = prior.get("original_request") if plan.act == "slot_answer" else None
-        pending.setdefault("original_request", original or body.messages[-1].content)
+        pending.setdefault("original_request", original or latest)
     context = project(
         before,
         plan,
