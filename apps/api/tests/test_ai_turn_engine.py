@@ -476,7 +476,7 @@ class EngineFlow(Flow):
             route_properties = (
                 data.get("response_format", {}).get("json_schema", {}).get("properties", {})
             )
-            if set(route_properties) == {"kind", "continuation", "value"}:
+            if set(route_properties) in ({"kind"}, {"kind", "continuation", "value"}):
                 response = self.replies[0]
                 if response.status_code != 200:
                     return self.replies.pop(0)
@@ -2503,14 +2503,23 @@ def test_route_schema_only_offers_existing_pending_task_relations(has_pending):
 
     async def run():
         def provider(request):
-            schema = sent_schema(json.loads(request.content))
+            data = json.loads(request.content)
+            state = json.loads(data["input"][1]["content"])
+            assert state == {
+                "today": TODAY.isoformat(),
+                **({"open_field": "region", "open_operation": "search"} if has_pending else {}),
+            }
+            schema = sent_schema(data)
+            assert schema["required"] == (
+                ["kind", "continuation", "value"] if has_pending else ["kind"]
+            )
             props = schema["properties"]
             if has_pending:
                 assert "resume" in props["kind"]["enum"]
             else:
                 assert "resume" not in props["kind"]["enum"]
-                assert props["continuation"]["enum"] == [False]
-                assert props["value"]["type"] == "null"
+                assert set(props) == {"kind"}
+            assert ("open_field" in data["input"][0]["content"]) == has_pending
             return response_output(
                 httpx.Response(
                     200,
@@ -2520,6 +2529,8 @@ def test_route_schema_only_offers_existing_pending_task_relations(has_pending):
                                 "message": {
                                     "content": json.dumps(
                                         {"kind": "edit", "continuation": False, "value": None}
+                                        if has_pending
+                                        else {"kind": "edit"}
                                     )
                                 },
                                 "finish_reason": "stop",
@@ -2542,6 +2553,53 @@ def test_route_schema_only_offers_existing_pending_task_relations(has_pending):
             )
 
     assert asyncio.run(run()).kind == "edit"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"kind": "resume"},
+        {"kind": "search", "value": "다른 지역"},
+        {"kind": "search", "continuation": True},
+    ],
+)
+def test_route_without_question_rejects_unavailable_answer_fields(invalid):
+    from we2day_api.ai_turn_routing import classify
+
+    stats = RunStats("test")
+    body = ai_planner.ChatInput(
+        messages=[ai_planner.Message(role="user", content="예시동 카페 후보 찾아줘")]
+    )
+
+    def provider(request):
+        return response_output(
+            httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"message": {"content": json.dumps(invalid)}, "finish_reason": "stop"}
+                    ]
+                },
+            )
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            return await classify(
+                body,
+                {},
+                TODAY,
+                Settings(_env_file=None),
+                client,
+                Budget(),
+                stats,
+                __import__("time").monotonic() + 45,
+            )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(run())
+    assert caught.value.detail == "ai_selection_failed"
+    assert stats.counts["selection_repair_attempts"] == 1
 
 
 def test_native_workers_ai_schema_envelope_preserves_constraints_and_input():

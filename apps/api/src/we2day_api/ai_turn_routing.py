@@ -62,7 +62,8 @@ async def classify(
     }
     latest = body.brief.message() if body.brief else body.messages[-1].content
     schema = Route.model_json_schema()
-    schema["required"] = ["kind", "continuation", "value"]
+    # With no open slot the other two fields are server-owned constants.
+    schema["required"] = ["kind", "continuation", "value"] if pending else ["kind"]
     single_choice = (
         len(body.chosen_places) == 1
         and not (pending or state["has_current_proposal"] or body.selected_places or body.brief)
@@ -79,14 +80,21 @@ async def classify(
         schema["properties"]["kind"]["enum"].remove("choice_plan")
     if not pending:
         # Resuming a nonexistent task is unavailable, not a second interpretation.
-        schema["properties"]["continuation"] = {"type": "boolean", "enum": [False]}
-        schema["properties"]["value"] = {"type": "null"}
+        del schema["properties"]["continuation"], schema["properties"]["value"]
         schema["properties"]["kind"]["enum"].remove("resume")
     request = {
         **structured_parameters(settings),
         "messages": [
-            {"role": "system", "content": PROMPT.turn_route},
-            {"role": "user", "content": json.dumps(state, ensure_ascii=False)},
+            {
+                "role": "system",
+                "content": PROMPT.turn_route + (PROMPT.turn_resume if pending else ""),
+            },
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {k: v for k, v in state.items() if v}, ensure_ascii=False, separators=(",", ":")
+                ),
+            },
             {"role": "user", "content": latest},
         ],
         "max_tokens": 1536,
@@ -113,7 +121,7 @@ async def classify(
             stats.stage("selection_repair")
             request["input"][0]["content"] += (
                 "\nThe prior generation did not produce a valid completed routing object. "
-                "Return ONLY kind, continuation and value for the SAME latest request/state. "
+                "Return only the required fields for the SAME latest request/state. "
                 "Do not answer the request, infer missing values or output analysis."
             )
         role = "selection_repair" if attempt else "selection"
@@ -158,6 +166,8 @@ async def classify(
             if choice.get("finish_reason") == "length" or message.get("tool_calls"):
                 raise ValueError("Invalid route")
             route = Route.model_validate(json.loads(message["content"]))
+            if not pending and (route.kind == "resume" or route.value is not None):
+                raise ValueError("No open field to resolve")
             if route.kind == "choice_plan" and (
                 not single_choice or route.continuation or route.value
             ):

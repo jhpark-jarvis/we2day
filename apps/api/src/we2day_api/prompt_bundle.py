@@ -21,6 +21,7 @@ class PromptBundle:
     retrieval: str = ""
     turn: str = ""
     turn_route: str = ""
+    turn_resume: str = ""
     turn_operations: str = ""
 
 
@@ -53,6 +54,8 @@ def read_bundle(root: Traversable) -> PromptBundle:
         names.append("turn_route")
     if int(version.rsplit("v", 1)[1]) >= 42:
         names.append("turn_operations")
+    if int(version.rsplit("v", 1)[1]) >= 46:
+        names.append("turn_resume")
     for name in names:
         content = root.joinpath(version, f"{name}.txt").read_bytes()
         if not content or len(content) > 16384:
