@@ -74,7 +74,64 @@ type Candidate = {
   match?: "direct" | "related";
 };
 
+type CandidateGuide = {
+  labels: Record<string, string>;
+  origin: string;
+  meters: Record<string, number>;
+  ordered: string[];
+  route: string[];
+  route_meters: number | null;
+};
+
+type CandidateSet = {
+  guide: CandidateGuide;
+  initial: Candidate[];
+  mode: "default" | "distance" | "route" | "filtered";
+  conversation: string;
+  version: number;
+  expires: number;
+};
+
+function viewOptions(view: CandidateSet, candidates: Candidate[]) {
+  const refs = candidates.map((c) => c.ref);
+  return {
+    version: view.version,
+    refs,
+    can_sort: refs.filter((r) => Number.isFinite(view.guide.meters[r])).length >= 2,
+    can_route: view.guide.route.length >= 2 && view.guide.route.every((ref) => refs.includes(ref)),
+  };
+}
+
+function arrange(view: CandidateSet, candidates: Candidate[], action: string) {
+  const { can_sort, can_route } = viewOptions(view, candidates);
+  const { guide } = view;
+  if (action === "reset") return { items: view.initial, mode: "default" as const };
+  if (action === "distance" && can_sort) {
+    return {
+      items: [...candidates].sort(
+        (a, b) => (guide.meters[a.ref] ?? Infinity) - (guide.meters[b.ref] ?? Infinity),
+      ),
+      mode: "distance" as const,
+    };
+  }
+  if (action === "route" && can_route) {
+    const items = guide.route.flatMap((ref) => candidates.filter((c) => c.ref === ref));
+    return { items, mode: "route" as const };
+  }
+  if (action.startsWith("hide:") && candidates.length > 1) {
+    const items = candidates.filter((c) => c.ref !== action.slice(5));
+    if (items.length === candidates.length - 1) return { items, mode: "filtered" as const };
+  }
+  if (action.startsWith("label:")) {
+    const items = candidates.filter((c) => guide.labels[c.ref] === action.slice(6));
+    if (items.length) return { items, mode: "filtered" as const };
+  }
+  return null;
+}
+
 type ChatResponse = {
+  candidate_guide?: CandidateGuide | null;
+  display_action?: string | null;
   reply: string;
   version: number;
   context?: IntakeContext;
@@ -270,40 +327,107 @@ function CandidateMapLink({ candidate }: { candidate: Candidate }) {
 
 function CandidateList({
   candidates,
+  view,
+  arrangeList,
+  limit,
   busy,
   select,
 }: {
   candidates: Candidate[];
   busy: boolean;
   select: (candidate: Candidate) => void;
+  view: CandidateSet | null;
+  limit?: number;
+  arrangeList: (action: string) => void;
 }) {
+  const options = view && viewOptions(view, candidates);
+  const labels = [...new Set(candidates.map((c) => view?.guide.labels[c.ref]).filter(Boolean))];
   return (
-    <div className="we2-candidate-list">
-      {candidates.map((candidate) => (
-        <article key={candidate.ref}>
-          <div>
-            <strong>{candidate.title}</strong>
-            {candidate.match === "related" && (
-              <p className="settings-hint">관련 후보 · 확인 필요</p>
-            )}
-            {candidate.address && <p>{candidate.address}</p>}
-          </div>
-          <div className="we2-candidate-actions">
-            <CandidateMapLink candidate={candidate} />
-            <button
-              type="button"
-              className="icon-button"
-              disabled={busy}
-              aria-label={`${candidate.title} 선택`}
-              title="코스에 반영"
-              onClick={() => select(candidate)}
-            >
-              <Plus size={18} aria-hidden="true" />
+    <>
+      {view && options && (
+        <div className="we2-candidate-filter">
+          {options.can_sort && view.mode !== "distance" && (
+            <button type="button" disabled={busy} onClick={() => arrangeList("distance")}>
+              가까운 순
             </button>
-          </div>
-        </article>
-      ))}
-    </div>
+          )}
+          {options.can_route && view.mode !== "route" && (
+            <button type="button" disabled={busy} onClick={() => arrangeList("route")}>
+              짧은 동선
+            </button>
+          )}
+          {labels.length > 1 &&
+            labels.map((label) => (
+              <button
+                key={label}
+                type="button"
+                disabled={busy}
+                onClick={() => arrangeList(`label:${label}`)}
+              >
+                {label}
+              </button>
+            ))}
+          {view.mode !== "default" && (
+            <button type="button" disabled={busy} onClick={() => arrangeList("reset")}>
+              전체 복원
+            </button>
+          )}
+          {view.mode === "distance" && <span>{view.guide.origin} 기준 · 직선거리</span>}
+          {view.mode === "route" && (
+            <span>
+              장소 간 직선거리 합계 약 {view.guide.route_meters?.toLocaleString("ko-KR")}m · 이동
+              시간 미확인
+            </span>
+          )}
+        </div>
+      )}
+      <div className="we2-candidate-list">
+        {candidates.slice(0, limit).map((candidate, index) => (
+          <article key={candidate.ref}>
+            <div>
+              {view && <span className="we2-candidate-index">{index + 1}. </span>}
+              <strong>{candidate.title}</strong>
+              {view?.mode === "distance" && (
+                <p>
+                  {view.guide.meters[candidate.ref] == null
+                    ? "거리 미확인"
+                    : `약 ${view.guide.meters[candidate.ref].toLocaleString("ko-KR")}m`}
+                </p>
+              )}
+              {candidate.match === "related" && (
+                <p className="settings-hint">관련 후보 · 확인 필요</p>
+              )}
+              {candidate.address && <p>{candidate.address}</p>}
+            </div>
+            <div className="we2-candidate-actions">
+              <CandidateMapLink candidate={candidate} />
+              {view && candidates.length > 1 && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  disabled={busy}
+                  aria-label={`${candidate.title} 후보 숨기기`}
+                  title="후보 숨기기"
+                  onClick={() => arrangeList(`hide:${candidate.ref}`)}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-button"
+                disabled={busy}
+                aria-label={`${candidate.title} 선택`}
+                title="코스에 반영"
+                onClick={() => select(candidate)}
+              >
+                <Plus size={18} aria-hidden="true" />
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </>
   );
 }
 export function AiConnectionRetry() {
@@ -366,6 +490,21 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
   const mounted = useRef(true);
   const [oldestTurn, setOldestTurn] = useState(1);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [candidateSet, setCandidateSet] = useState<CandidateSet | null>(null);
+  function arrangeList(action: string) {
+    if (
+      !candidateSet ||
+      busy ||
+      candidateSet.conversation !== conversation.current.id ||
+      candidateSet.version !== conversation.current.version
+    )
+      return;
+    const updated = arrange(candidateSet, candidates, action);
+    if (updated) {
+      setCandidates(updated.items);
+      setCandidateSet({ ...candidateSet, mode: updated.mode });
+    }
+  }
   const [candidateMessageId, setCandidateMessageId] = useState<string | null>(null);
   const [candidatesUnavailable, setCandidatesUnavailable] = useState(false);
   const [chosenPlaces, setChosenPlaces] = useState<
@@ -430,6 +569,7 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
           setActivityKeys(plan?.activities.map(() => crypto.randomUUID()) || []);
           updateText(drafts.current.get(id) || "");
           setCandidates([]);
+          setCandidateSet(null);
           setCandidateMessageId(null);
           setCandidatesUnavailable(
             Boolean(
@@ -592,7 +732,19 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
       new TextEncoder().encode(JSON.stringify({ messages: history, proposal })).length > 18000
     )
       history.splice(0, 2);
+    const view =
+      !candidate &&
+      !brief &&
+      !chosen.length &&
+      !(locationPlaces ?? selectedPlaces).length &&
+      candidateSet &&
+      candidateSet.conversation === conversation.current.id &&
+      candidateSet.version === conversation.current.version &&
+      candidateSet.expires > Date.now()
+        ? candidateSet
+        : null;
     const payload = {
+      ...(view && candidates.length ? { candidate_view: viewOptions(view, candidates) } : {}),
       messages: history,
       proposal,
       conversation_id: conversation.current.id,
@@ -674,7 +826,22 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
       const searched = result.tools?.some(
         (tool: { name: string }) => tool.name === "search_places",
       );
-      if (
+      const updated =
+        view &&
+        result.display_action &&
+        result.version === view.version + 1 &&
+        sameScope &&
+        !searched &&
+        !hasCandidates &&
+        !result.plan &&
+        result.candidates_available !== false
+          ? arrange(view, candidates, result.display_action)
+          : null;
+      if (updated && view) {
+        setCandidates(updated.items);
+        setCandidateMessageId(assistantId);
+        setCandidateSet({ ...view, mode: updated.mode, version: result.version });
+      } else if (
         hasCandidates ||
         searched ||
         !sameScope ||
@@ -682,10 +849,27 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
         result.context?.control?.last_action === null
       ) {
         setCandidates(result.candidates || []);
+        setCandidateSet(
+          result.candidate_guide && result.candidates?.length
+            ? {
+                initial: result.candidates,
+                guide: result.candidate_guide,
+                mode: "default",
+                version: result.version,
+                conversation: conversation.current.id,
+                expires: Date.now() + 10 * 60 * 1000,
+              }
+            : null,
+        );
         setCandidateMessageId(hasCandidates ? assistantId : null);
         setCandidatesUnavailable(result.candidates_available === false && !hasCandidates);
-      } else if (result.candidates_available === false) {
+      } else if (result.candidates_available === false || result.display_action) {
+        setCandidates([]);
+        setCandidateSet(null);
+        setCandidateMessageId(null);
         setCandidatesUnavailable(true);
+      } else if (candidateSet) {
+        setCandidateSet(result.plan || !view ? null : { ...view, version: result.version });
       }
       setChecks(result.checks || []);
       if (result.plan) {
@@ -714,6 +898,7 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
     setSelectedPlaces(update);
     if (candidates.length) {
       setCandidates([]);
+      setCandidateSet(null);
       setCandidateMessageId(null);
       setCandidatesUnavailable(true);
     }
@@ -741,6 +926,7 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
     setSaveError("");
     setActivityKeys([]);
     setCandidates([]);
+    setCandidateSet(null);
     setCandidateMessageId(null);
     setCandidatesUnavailable(false);
     setChosenPlaces([]);
@@ -953,7 +1139,10 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
                 candidates.length > 0 && (
                   <section className="we2-message-places" aria-label="답변의 장소 후보">
                     <CandidateList
-                      candidates={candidates.slice(0, 3)}
+                      candidates={candidates}
+                      view={candidateSet}
+                      arrangeList={arrangeList}
+                      limit={candidateSet?.mode === "route" ? undefined : 3}
                       busy={busy}
                       select={selectCandidate}
                     />
@@ -1535,7 +1724,13 @@ export function AiPlanner({ available, today }: { available: boolean; today: str
           returnFocus={dialogTrigger.current}
         >
           <div className="we2-dialog-body">
-            <CandidateList candidates={candidates} busy={busy} select={selectCandidate} />
+            <CandidateList
+              candidates={candidates}
+              view={candidateSet}
+              arrangeList={arrangeList}
+              busy={busy}
+              select={selectCandidate}
+            />
           </div>
         </AiDialog>
       )}

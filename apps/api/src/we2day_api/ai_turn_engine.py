@@ -808,6 +808,7 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
             if activity.place:
                 session.seed(activity)
     io = api.ToolIO(settings, client, store, budget, stats)
+    guide = None
     replies, reports, extra_checks = [], [], []
     pending = None
 
@@ -998,6 +999,9 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                 # Preserve the request/state and expose the existing retry flow.
                 raise HTTPException(502, "ai_selection_failed")
         if not pending:
+            visible = session.visible_candidates()
+            if len(visible) > 1:
+                guide = session.candidate_guide(visible)
             if any(session.searches.values()) and not all(session.searches.values()):
                 session.resolution = "partial"
             if plan.operation == "search":
@@ -1135,6 +1139,16 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
                             "approved_operation": "plan",
                             "plan_mode": plan.plan_mode,
                             "activity_targets": [t.target for t in tasks],
+                            **(
+                                {"shorter_straight_line_option_in_requested_order": guide.ordered}
+                                if guide
+                                and len(guide.ordered) == len(tasks)
+                                and not (proposal or body.chosen_places or body.selected_places)
+                                and all(
+                                    session.candidates[r].match == "direct" for r in guide.ordered
+                                )
+                                else {}
+                            ),
                             "current_proposal": proposal.model_dump() if proposal else None,
                             "current_request": body.messages[-1].content,
                         },
@@ -1296,4 +1310,6 @@ async def run_turn(body, before, proposal, today, settings, store, client, budge
         prompt_version=api.PROMPT_VERSION,
         prompt_sha256=api.PROMPT_SHA256,
     )
+    answer._guide = guide
+    answer._display = plan.display_action
     return answer, session.visible_candidates()

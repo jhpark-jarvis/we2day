@@ -3782,3 +3782,135 @@ def test_station_text_cannot_override_distance_or_preference(monkeypatch):
     )
     assert [c.title for c in result.candidates] == ["근거", "미확인"]
     assert "직선거리 약" in result.reply and not result.plan
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("이번 주 토요일에 데이트 코스 같이 짜보자.", "2026-11-14"),
+        ("다음 주 일요일 데이트하자", "2026-11-22"),
+        ("내일 데이트 코스 짜 줘", "2026-11-11"),
+        ("2026-12-02 데이트 일정 만들어주세요", "2026-12-02"),
+        ("이번 주말에 데이트하자", None),
+        ("내일 말고 모레 데이트하자", None),
+        ("내일 성수동에서 같이 데이트하자", None),
+        ("내일 2시에 데이트하자", None),
+        ("오늘 채식 위주로 코스 추천해줘", None),
+        ("내일이 무슨 날이야?", None),
+        ("2026-02-30 데이트하자", None),
+        ("이번 주 월요일에 데이트하자", None),
+    ],
+)
+def test_date_only_plan_arguments(text, expected):
+    from we2day_api.ai_turn_routing import simple_date_plan
+
+    turn = simple_date_plan(text, TODAY)
+    assert (turn.delta.values(TODAY)["date"] if turn else None) == expected
+
+
+def test_date_followed_by_area_keeps_transport_without_extra_extraction(monkeypatch):
+    flow = EngineFlow(monkeypatch, {"transport": "도보"})
+    first = asyncio.run(
+        flow.turn("2099-03-01 데이트 코스 짜줘", decision(act="request", operation="plan"))
+    )
+    assert first.context.date == "2099-03-01" and first.context.transport == "도보"
+    assert not first.plan and first.context.turn_engine["pending"]["field"] == "region"
+    assert not flow.queries and flow.stats[-1]["model_calls"] == 1
+
+
+def test_guide_orders_geocoded_candidates_without_rewriting_the_requested_sequence():
+    from test_ai_tools import session
+
+    s = session()
+    for num, lon in enumerate([127, 127.5, 127.04, 127.01]):
+        c = s.add(f"가상{num}", "서울 예시동", "naver", coordinates=(lon, 37.5))
+        s.fresh_refs.add(c.ref)
+    s.searches = {
+        json.dumps({"area": "서울", "query": name}): [{"ref": r} for r in refs]
+        for name, refs in [("공원", ["p1"]), ("서점", ["p2", "p3"]), ("카페", ["p4"])]
+    }
+    candidates = list(s.candidates.values())
+    guide = s.candidate_guide(candidates)
+    assert guide.ordered == ["p1", "p3", "p4"]
+    assert guide.route == ["p1", "p4", "p3"] and 3400 < guide.route_meters < 3700
+    assert guide.meters["p1"] == 0 and guide.meters["p4"] < guide.meters["p3"]
+    s.preference_refs.add("p2")
+    assert s.candidate_guide(candidates).ordered == ["p1", "p2", "p4"]
+    s.ambiguous_coordinates.add("p1")
+    assert not s.candidate_guide(candidates).route
+    assert not s.candidate_guide(candidates).origin
+
+
+def test_transient_guide_and_ordinal_action_dont_store_candidates_or_repeat_io(monkeypatch):
+    flow = search_flow(
+        monkeypatch,
+        {
+            "성수동 서점": [
+                dict(
+                    title=f"가상 서점{i}",
+                    category="서점",
+                    address="서울 성수동",
+                    mapx=str(x),
+                    mapy="37.5",
+                )
+                for i, x in enumerate([127, 127.15, 127.02])
+            ]
+        },
+        requirements="",
+    )
+    result = asyncio.run(
+        flow.turn(
+            "성수동 서점 후보만 찾아줘",
+            search_decision(dict(target="서점", kind="bookstore", area="성수동")),
+        )
+    )
+    assert result.candidate_guide.meters["p2"] > result.candidate_guide.meters["p3"]
+    assert len(result.candidates) == 3
+    assert "candidate_guide" not in json.dumps(flow.store.context)
+    queries = flow.queries.copy()
+    for text, kind, action in [
+        ("가까운 순으로 보여줘", "candidate_distance", "distance"),
+        ("두 번째 후보는 빼줘", "candidate_hide", "hide:p3"),
+        ("1번과 2번은 빼줘", "candidate_hide", None),
+        ("3번째는 빼지 마", "candidate_hide", None),
+        ("0번은 빼줘", "candidate_hide", None),
+        ("후보 동선 보여줘", "candidate_route", None),
+    ]:
+        view = dict(version=flow.store.version, refs=["p1", "p3", "p2"], can_sort=True)
+        result = asyncio.run(
+            flow.turn(text, decision(act="request", operation=kind), candidate_view=view)
+        )
+        assert result.display_action == action and not result.plan and not result.candidates
+        assert flow.stats[-1]["model_calls"] == 1 and flow.queries == queries
+        assert "가상 서점" not in json.dumps(flow.models[-1], ensure_ascii=False)
+        assert result.context.region == BASE["region"]
+
+
+@pytest.mark.parametrize(
+    "version,refs", [(2, ["p1"]), (1, ["p1", "p1"]), (1, ["p0"]), (1, ["other"]), (1, [])]
+)
+def test_display_request_rejects_stale_or_invalid_refs(version, refs):
+    with pytest.raises(ValidationError):
+        ai_planner.ChatInput(
+            messages=[{"role": "user", "content": "가까운 순"}],
+            conversation_id=uuid4(),
+            version=1,
+            candidate_view={"version": version, "refs": refs},
+        )
+
+
+@pytest.mark.parametrize(
+    "text,goals",
+    [
+        ("예시동에서 카페, 서점, 식당 후보만 찾아줘.", ["카페", "서점", "식당"]),
+        ("서울 예시구 공원, 카페, 서점과 식당 추천해줘", ["공원", "카페", "서점", "식당"]),
+        ("예시동에서 카페, 서점, 식당, 공원, 영화 추천해줘", []),
+        ("예시동에서 카페, 서점, 식당 대신 공원 추천해줘", []),
+        ("예시동에서 카페, 서점, 카페 추천해줘", []),
+    ],
+)
+def test_multi_goal_direct_search_preserves_scope(text, goals):
+    from we2day_api.ai_turn_routing import explicit_place_search
+
+    plan = explicit_place_search(text)
+    assert ([task.target for task in plan.searches] if plan else []) == goals

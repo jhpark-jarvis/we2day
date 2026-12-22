@@ -4,6 +4,7 @@ import html
 import json
 import re
 from datetime import date, datetime
+from itertools import pairwise, permutations, product
 from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ from we2day_api.ai_dialogue import DialogueState
 from we2day_api.ai_edits import ActivityEdit, PendingFields
 from we2day_api.ai_intake import IntakeState
 from we2day_api.ai_place_policy import (
+    LABELS,
     PlacePolicy,
     SearchArguments,
     SearchScope,
@@ -91,6 +93,34 @@ class Candidate(ChosenPlace):
     def evidence(self):
         # Canonical destination is server-only resolution data, duplicated in title/address.
         return self.model_dump(exclude={"destination"})
+
+
+class CandidateView(BaseModel):
+    """Untrusted display state only. Never gives a place permission or provenance."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: int = Field(ge=1)
+    refs: list[str] = Field(min_length=1, max_length=64)
+    can_sort: bool = False
+    can_route: bool = False
+
+    @field_validator("refs")
+    @classmethod
+    def unique_refs(cls, refs):
+        if len(set(refs)) != len(refs) or any(not re.fullmatch(r"p[1-9]\d?", r) for r in refs):
+            raise ValueError("Invalid visible candidate references")
+        return refs
+
+
+class CandidateGuide(BaseModel):
+    """Only returned with the transient list, never in chat history or model evidence."""
+
+    labels: dict[str, str] = Field(default_factory=dict)
+    origin: str = ""
+    meters: dict[str, int] = Field(default_factory=dict)
+    ordered: list[str] = Field(default_factory=list)
+    route: list[str] = Field(default_factory=list)
+    route_meters: int | None = None
 
 
 class ModelActivity(Activity):
@@ -454,17 +484,7 @@ class ToolSession:
             self.coordinates[ref] = coordinates
         return candidate
 
-    def ordered(self, candidates):
-        # Prefer explicit evidence, then proximity. Ties retain provider order.
-        candidates = sorted(
-            candidates,
-            key=lambda c: (
-                c.match == "related",
-                c.ref not in self.preference_refs,
-                c.ref in self.repeated_refs,
-                self.distances.get(c.ref, float("inf")),
-            ),
-        )
+    def anchor_point(self):
         anchors = [
             c for c in self.candidates.values() if self.selected_usage.get(c.ref) == "anchor"
         ]
@@ -476,7 +496,7 @@ class ToolSession:
             or anchors[0].ref not in self.coordinates
             or anchors[0].ref in self.ambiguous_coordinates
         ):
-            return candidates
+            return None
         origin = self.coordinates[anchors[0].ref]
         if any(
             c.title == anchors[0].title
@@ -485,6 +505,22 @@ class ToolSession:
             and straight_line_m(origin, self.coordinates[c.ref]) > 25
             for c in self.candidates.values()
         ):
+            return None
+        return origin
+
+    def ordered(self, candidates):
+        # Prefer explicit evidence, then proximity. Ties retain provider order.
+        candidates = sorted(
+            candidates,
+            key=lambda c: (
+                c.match == "related",
+                c.ref not in self.preference_refs,
+                c.ref in self.repeated_refs,
+                self.distances.get(c.ref, float("inf")),
+            ),
+        )
+        origin = self.anchor_point()
+        if origin is None:
             return candidates
         # Direct evidence always precedes unverified suggestions; unknown distances
         # retain provider order after known distances within the same evidence tier.
@@ -670,6 +706,88 @@ class ToolSession:
             if self.policy.accepts(item.title, kind):
                 visible.append(item)
         return self.ordered(visible)
+
+    def candidate_guide(self, candidates):
+        """Choose one result per search. Never infer a point from a name or URL."""
+        guide = CandidateGuide()
+        eligible = {}
+        for c in candidates:
+            if label := LABELS.get(self.candidate_kinds.get(c.ref)):
+                guide.labels[c.ref] = label
+            if (
+                c.source == "naver"
+                and c.ref in self.coordinates
+                and c.ref not in self.ambiguous_coordinates
+                and c.ref not in self.selected_usage
+            ):
+                eligible[c.ref] = c
+        if len(eligible) < 2:
+            return guide
+
+        def distance(a, b):
+            return straight_line_m(self.coordinates[a], self.coordinates[b])
+
+        refs = list(eligible)
+        if all(r in self.distances for r in refs):
+            areas = {json.loads(q).get("area") for q in self.searches}
+            if len(areas) == 1:
+                guide.origin = "검색한 역"
+                guide.meters = {r: max(1, round(self.distances[r])) for r in refs}
+        if not guide.origin:
+            point = self.anchor_point()
+            if point is not None:
+                guide.origin = "선택한 기준점"
+            elif (
+                not self.distances
+                and refs[0] == candidates[0].ref
+                and "anchor" not in self.selected_usage.values()
+                and not getattr(self, "search_anchor", None)
+            ):
+                point = self.coordinates[refs[0]]
+                guide.origin = eligible[refs[0]].title
+            if point is not None:
+                guide.meters = {r: round(straight_line_m(point, self.coordinates[r])) for r in refs}
+
+        if not 2 <= len(self.searches) <= 4:
+            return guide
+        groups = []
+        for items in self.searches.values():
+            hits = {item["ref"] for item in items}
+            matches = [r for r in refs if r in hits]
+            # Never substitute an unconfirmed or lower-preference result just for proximity.
+            if not matches:
+                return guide
+            best = matches[0]
+            groups.append(
+                [
+                    r
+                    for r in matches
+                    if eligible[r].match == eligible[best].match
+                    and (r in self.preference_refs) == (best in self.preference_refs)
+                ][:5]
+            )
+        pool = dict.fromkeys(ref for group in groups for ref in group)
+        distances = {(a, b): distance(a, b) for a, b in permutations(pool, 2)}
+
+        def length(path):
+            return sum(distances[a, b] for a, b in pairwise(path))
+
+        # At most 5**4 combinations. Preserve the explicit activity order for planning.
+        paths = [p for p in product(*groups) if len({eligible[r].destination for r in p}) == len(p)]
+        if paths:
+            guide.ordered = list(min(paths, key=length))
+            # Changing the order is opt-in. Up to 24 permutations per combination.
+            # Ties prefer the requested order, then provider order.
+            best = tuple(guide.ordered)
+            meters = round(length(best))
+            for path in paths:
+                for option in permutations(path):
+                    score = round(length(option))
+                    if score < meters:
+                        best, meters = option, score
+            guide.route = list(best)
+            guide.route_meters = meters
+        return guide
 
     def selected_candidates(self):
         # Identity deduplication may reuse a current-course or freshly chosen

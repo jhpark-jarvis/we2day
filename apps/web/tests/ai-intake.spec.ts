@@ -1038,3 +1038,88 @@ test("history recovery, new-conversation scroll, ephemeral drafts and message re
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(browserErrors).toEqual([]);
 });
+
+test("visible candidate filters, distance, short route and versioned chat actions", async ({
+  page,
+}) => {
+  test.setTimeout(150000);
+  await fixtureLogin(page);
+  const posts: Record<string, unknown>[] = [];
+  const candidates = ["공원", "서점", "카페", "책방"].map((title, i) => ({
+    ref: `p${i + 1}`,
+    title,
+    address: "서울 예시동",
+    source: "naver",
+    match: i === 2 ? "related" : "direct",
+  }));
+  await page.route("**/api/ai/planner**", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [] });
+    posts.push(route.request().postDataJSON());
+    const first = posts.length === 1;
+    await route.fulfill({
+      json: {
+        version: posts.length,
+        reply: first ? "요청한 후보입니다." : "후보를 정리했어요.",
+        plan: null,
+        context: { place_search: { area: "예시동", targets: [{ query: "공원" }] } },
+        candidates: first ? candidates : [],
+        candidate_guide: first
+          ? {
+              labels: { p1: "공원", p2: "서점", p3: "카페", p4: "서점" },
+              origin: "공원",
+              meters: { p1: 0, p2: 320, p3: 120, p4: 470 },
+              route: ["p1", "p3", "p2"],
+              ordered: ["p1", "p2", "p3"],
+              route_meters: 350,
+            }
+          : null,
+        display_action: first ? null : posts.length === 2 ? "hide:p3" : "distance",
+      },
+    });
+  });
+  await page.goto("/plans/ai");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const send = async (text: string) => {
+    await page.getByLabel("위투 AI에게 보낼 내용", { exact: true }).fill(text);
+    await button("메시지 전송").click();
+  };
+  await button("바로 대화").click();
+  await send("공원과 서점, 카페 보여줘");
+  const cards = page.locator(".we2-message-places article strong");
+  await expect(cards).toHaveText(["공원", "서점", "카페"]);
+  await button("서점").click();
+  await expect(cards).toHaveText(["서점", "책방"]);
+  await button("전체 복원").click();
+  await button("짧은 동선").click();
+  await expect(cards).toHaveText(["공원", "카페", "서점"]);
+  await expect(page.getByText(/합계 약 350m/)).toBeVisible();
+  await expect(page.getByText("관련 후보 · 확인 필요")).toBeVisible();
+  await button("카페 후보 숨기기").click();
+  await expect(cards).toHaveText(["공원", "서점"]);
+  await expect(button("짧은 동선")).toHaveCount(0);
+  await button("전체 복원").click();
+  await button("가까운 순").click();
+  await expect(cards).toHaveText(["공원", "카페", "서점"]);
+  await expect(page.getByText("공원 기준 · 직선거리")).toBeVisible();
+  expect(posts).toHaveLength(1);
+  await send("두 번째 후보는 빼줘");
+  await expect(cards).toHaveText(["공원", "서점", "책방"]);
+  expect(posts[1].candidate_view).toEqual({
+    version: 1,
+    refs: ["p1", "p3", "p2", "p4"],
+    can_route: true,
+    can_sort: true,
+  });
+  await send("가까운 순으로 보여줘");
+  await expect(page.getByText("공원 기준 · 직선거리")).toBeVisible();
+  expect(posts[2].candidate_view).toEqual({
+    version: 2,
+    refs: ["p1", "p2", "p4"],
+    can_route: false,
+    can_sort: true,
+  });
+  await expect(cards).toHaveText(["공원", "서점", "책방"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});

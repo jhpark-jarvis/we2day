@@ -15,7 +15,7 @@ from we2day_api.ai_edits import targets
 from we2day_api.ai_model import structured_parameters
 from we2day_api.ai_place_policy import LABELS, WORDS, norm, relational_area
 from we2day_api.ai_runtime import bounded_response
-from we2day_api.ai_turn_contract import DateSpec, Strict, TurnPlan
+from we2day_api.ai_turn_contract import DateSpec, Delta, Strict, TurnPlan
 from we2day_api.ai_wire import inference_usage, responses_inputs, responses_result
 from we2day_api.prompt_bundle import PROMPT
 
@@ -33,6 +33,9 @@ class Route(Strict):
         "search",
         "plan",
         "choice_plan",
+        "candidate_distance",
+        "candidate_hide",
+        "candidate_route",
         "edit",
         "resume",
         "clarify",
@@ -62,6 +65,17 @@ async def classify(
     }
     latest = body.brief.message() if body.brief else body.messages[-1].content
     schema = Route.model_json_schema()
+    view = getattr(body, "candidate_view", None)
+    allow_view = bool(
+        view
+        and context.get("place_search")
+        and not (body.brief or body.chosen_places or body.selected_places or pending)
+    )
+    if allow_view:
+        state["visible_candidates"] = len(view.refs)
+    else:
+        for action in ("candidate_distance", "candidate_hide", "candidate_route"):
+            schema["properties"]["kind"]["enum"].remove(action)
     # With no open slot the other two fields are server-owned constants.
     schema["required"] = ["kind", "continuation", "value"] if pending else ["kind"]
     single_choice = (
@@ -87,7 +101,9 @@ async def classify(
         "messages": [
             {
                 "role": "system",
-                "content": PROMPT.turn_route + (PROMPT.turn_resume if pending else ""),
+                "content": PROMPT.turn_route
+                + (PROMPT.turn_resume if pending else "")
+                + (PROMPT.turn_candidates if allow_view else ""),
             },
             {
                 "role": "user",
@@ -166,6 +182,8 @@ async def classify(
             if choice.get("finish_reason") == "length" or message.get("tool_calls"):
                 raise ValueError("Invalid route")
             route = Route.model_validate(json.loads(message["content"]))
+            if route.kind.startswith("candidate_") and not allow_view:
+                raise ValueError("No current candidate list")
             if not pending and (route.kind == "resume" or route.value is not None):
                 raise ValueError("No open field to resolve")
             if route.kind == "choice_plan" and (
@@ -288,10 +306,10 @@ def explicit_place_search(text):
             return None
         tasks = [{"target": menu[1], "qualifier": menu[1], "kind": "restaurant", "area": area}]
     else:
-        if not re.fullmatch(r"[가-힣]+(?:과|와|이랑|랑|,)\s*[가-힣]+", goal):
+        if not re.fullmatch(r"[가-힣]+(?:(?:과|와|이랑|랑|,)\s*[가-힣]+){1,3}", goal):
             return None
         tasks = region_goals(f"{area} {goal}", area)
-        if len(tasks) != 2:
+        if not 2 <= len(tasks) <= 4:
             return None
     return TurnPlan.model_validate(
         {"act": "request", "operation": "search", "pending": "resolve", "searches": tasks}
@@ -429,8 +447,76 @@ def activity_clock_edit(text, proposal):
     )
 
 
+def simple_date_plan(text, today):
+    """Bind a single date only after the model selected course creation."""
+    if len(text) > 100:
+        return None
+    match = re.fullmatch(
+        r"(?P<date>오늘|내일|모레|(?:이번|다음)\s*주\s*[월화수목금토일]요일|"
+        r"20\d{2}-\d{2}-\d{2}|20\d{2}년\s*\d{1,2}월\s*\d{1,2}일)"
+        r"(?:에|에는|로|은|는)?\s*(?:우리\s*)?(?:같이\s*)?"
+        r"(?:데이트(?:\s*(?:코스|일정|계획|플랜))?|코스|플랜|일정)(?:를|을)?"
+        r"\s*(?:같이\s*|함께\s*)?(?:짜|만들어|세워|계획해|추천해|하|해)"
+        r"\s*(?:보자|볼까|자|줘|줘요|주세요|줄래|줄래요|요)?[.?!~]*",
+        text.strip(),
+    )
+    if not match:
+        return None
+    phrase = match["date"]
+    parsed, question = date_value(phrase, today)
+    if question or not parsed or parsed < today.isoformat():
+        return None
+    return TurnPlan(
+        act="request",
+        operation="plan",
+        delta=Delta(date=DateSpec(mode="absolute", value=parsed, source=phrase), evidence=text),
+    )
+
+
 def ready_route(route, body, context, today, proposal=None):
     latest = body.brief.message() if body.brief else body.messages[-1].content
+    if route.kind.startswith("candidate_"):
+        view = body.candidate_view
+        action = None
+        if route.kind == "candidate_hide":
+            indices, invalid = targets(latest, len(view.refs))
+            reply = "목록에서 뺄 후보 번호 하나를 알려주세요."
+            if (
+                len(indices) == 1
+                and not invalid
+                and len(view.refs) > 1
+                and not re.search(r"빼지\s*마|제외하지\s*마|말고|유지|그대로", latest)
+            ):
+                action = "hide:" + view.refs[indices[0]]
+                reply = f"{indices[0] + 1}번을 뺀 나머지 후보예요."
+            elif len(view.refs) == 1:
+                reply = "남은 후보가 하나예요. 다른 지역이나 종류로 다시 검색할 수 있어요."
+        elif route.kind == "candidate_distance":
+            action = "distance" if view.can_sort else None
+            reply = (
+                "기준점에서 직선거리가 가까운 순서예요."
+                if action
+                else "거리를 비교할 기준점과 후보 좌표가 부족해요. 기준이 될 역을 알려주세요."
+            )
+        else:
+            action = "route" if view.can_route else None
+            reply = (
+                "직선거리로 비교한 방문 순서예요. 초안은 그대로예요."
+                if action
+                else "서로 다른 활동의 위치가 확인돼야 동선을 비교할 수 있어요."
+            )
+        return TurnPlan(act="information", operation="answer", reply=reply, display_action=action)
+    if route.kind == "plan" and not (
+        proposal
+        or body.brief
+        or body.selected_places
+        or body.chosen_places
+        or context.get("activities")
+        or context.get("place_search")
+        or (context.get("turn_engine") or {}).get("pending")
+        or (context.get("dialogue") or {}).get("pending")
+    ):
+        return simple_date_plan(latest, today)
     if route.kind == "choice_plan":
         return TurnPlan(act="request", operation="plan", pending="resolve")
     if route.kind in {"status", "help", "topic", "map", "write_limit"}:

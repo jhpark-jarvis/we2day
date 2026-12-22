@@ -210,6 +210,7 @@ class ActivityPatch(Strict):
 
 
 class TurnPlan(Strict):
+    display_action: str | None = Field(default=None, exclude=True, max_length=20)
     version: Literal[1] = 1
     act: Literal["information", "request", "slot_answer", "social"]
     operation: Literal["answer", "search", "plan", "edit", "clarify", "cancel", "resume"] = Field(

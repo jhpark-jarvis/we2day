@@ -1,0 +1,5 @@
+Only for the current displayed list, with no new region, goal or other changes:
+candidate_distance = order these results by proximity (가까운 순).
+candidate_hide = omit a numbered candidate from this list (두 번째 후보는 빼줘). An activity or course change is edit.
+candidate_route = preview a short visiting order among visible candidates. Creating a draft is plan.
+New area, place name, cuisine or different options require search. Never assume a location.

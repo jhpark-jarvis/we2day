@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from we2day_api.ai_capabilities import QUESTIONS, SERVER_NAMES
 from we2day_api.ai_capability_reads import execute_reads
@@ -59,6 +59,8 @@ from we2day_api.ai_tool_runtime import ToolIO, execute_batch
 from we2day_api.ai_tools import (
     TOOLS,
     Candidate,
+    CandidateGuide,
+    CandidateView,
     ChosenPlace,
     ModelAnswer,
     ModelPlan,
@@ -154,9 +156,16 @@ class ChatInput(BaseModel):
     selected_places: list[SelectedPlace] = Field(default_factory=list, max_length=8)
     chosen_places: list[ChosenPlace] = Field(default_factory=list, max_length=8)
     brief: PlanningBrief | None = None
+    candidate_view: CandidateView | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def first_brief(self):
+        if self.candidate_view and (
+            not self.conversation_id or self.candidate_view.version != self.version
+        ):
+            raise ValueError("Candidate view must belong to the active turn")
         if self.brief:
             if self.version != 0 or len(self.messages) != 1 or self.proposal or self.chosen_places:
                 raise ValueError("Conditions are a first-turn input")
@@ -166,6 +175,8 @@ class ChatInput(BaseModel):
 
 
 class ChatResult(BaseModel):
+    _guide: CandidateGuide | None = PrivateAttr(default=None)
+    _display: str | None = PrivateAttr(default=None)
     model_config = ConfigDict(extra="forbid", strict=True)
     reply: str = Field(min_length=1, max_length=4000)
     plan: PlanContent | None = None
@@ -182,6 +193,8 @@ class SavedChatResult(ChatResult):
     version: int = 0
     candidates: list[Candidate] = Field(default_factory=list, max_length=64)
     candidates_available: bool = True
+    candidate_guide: CandidateGuide | None = None
+    display_action: str | None = None
 
 
 async def complete(
@@ -753,7 +766,9 @@ def _select_place(directive, session, context, previous_scope, latest, previous_
 
 async def _finish_result(body, latest, answer, candidates, store, stats, lease):
     if not body.conversation_id:
-        return SavedChatResult(**answer.model_dump(), candidates=candidates)
+        return SavedChatResult(
+            **answer.model_dump(), candidates=candidates, candidate_guide=answer._guide
+        )
     stored_result = answer.model_dump(mode="json")
     if len(json.dumps(stored_result, ensure_ascii=False).encode()) > 32768:
         raise HTTPException(422, "ai_context_too_long")
@@ -775,6 +790,8 @@ async def _finish_result(body, latest, answer, candidates, store, stats, lease):
         conversation_id=body.conversation_id,
         version=saved["version"],
         candidates=candidates,
+        candidate_guide=answer._guide,
+        display_action=answer._display,
     )
 
 

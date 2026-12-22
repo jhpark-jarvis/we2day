@@ -24,6 +24,7 @@ def resource_copy(tmp_path):
         "turn",
         "turn_route",
         "turn_resume",
+        "turn_candidates",
         "turn_operations",
     ):
         (directory / f"{name}.txt").write_bytes(
@@ -33,8 +34,8 @@ def resource_copy(tmp_path):
 
 
 def test_immutable_release_and_cross_platform_digest(resource_copy):
-    assert PROMPT.version == "we2-ai-2026-12-22-v46"
-    assert PROMPT.sha256 == "97274ad5bf2717d6f646ca8d57b870fcd465faa734da56a2a96af5422938961e"
+    assert PROMPT.version == "we2-ai-2026-12-22-v47"
+    assert PROMPT.sha256 == "83bcc743d5591787e836e6b9a10f7e12a908916419eb9d2f81cc15eda3584c6d"
     assert PROMPT.interpret
     for path in (resource_copy / PROMPT.version).iterdir():
         path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
