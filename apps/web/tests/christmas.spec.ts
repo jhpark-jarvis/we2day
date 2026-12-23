@@ -64,6 +64,14 @@ test("The mobile menu reserves its full height for the last control", async ({ p
     content:
       ".app-navigation{padding-bottom:34px!important} .app-navigation a{font-size:20px!important}",
   });
+  // Wait for the client to measure the menu before adding a synthetic field to the page.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => document.documentElement.style.getPropertyValue("--mobile-nav-height")),
+      { timeout: 10000 },
+    )
+    .not.toBe("");
   await page.locator("main").evaluate((el) => {
     const field = document.createElement("input");
     field.id = "last-field";
