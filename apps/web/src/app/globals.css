@@ -339,7 +339,6 @@ button { appearance: none; color: var(--foreground); }
   .calendar-caption { margin-top: 10px; padding-top: 10px; font-size: 11px; }
   .day-workspace { margin-top: 16px; }
   .photo-story > img { height: 150px; }
-  .app-navigation { position: sticky; bottom: 0; display: flex; justify-content: space-around; gap: 4px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); border-bottom: 0; background: var(--background); margin-top: auto; z-index: 5; }
   .app-navigation a { flex: 1; flex-direction: column; min-width: 0; padding: 7px 8px; font-size: 11px; gap: 5px; }
   .app-navigation a[aria-current="page"] { background: transparent; }
   .theme-options { gap: 10px; }
@@ -382,7 +381,7 @@ button.plan-card { border-color: var(--control-border); }
   .app-shell { display: flex; flex-direction: column; }
   .app-header { display: flex; padding: 16px 21px; border-bottom: 1px solid var(--line); }
   .app-main { flex: 1; }
-  .app-navigation { position: sticky; bottom: 0; display: flex; justify-content: space-around; gap: 4px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); border-bottom: 0; background: var(--background); margin-top: auto; z-index: 5; }
+  .app-navigation { position: fixed; inset: auto 0 0; display: flex; justify-content: space-around; gap: 4px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); border-bottom: 0; background: var(--background); z-index: 5; }
   .app-navigation a { flex: 1; flex-direction: column; min-width: 0; padding: 7px 8px; font-size: 11px; gap: 5px; }
   .app-navigation a[aria-current="page"] { background: transparent; }
 }
@@ -840,7 +839,7 @@ body:has(.record-search-dialog[open], .album-photo-viewer[open]) { overflow: hid
 @media (max-width: 840px) {
   .record-search-dialog, .photo-upload-dialog.photo-upload-workspace { inset: 0; width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; padding-top: max(10px, env(safe-area-inset-top)); }
   .record-search-dialog .record-search-types button { padding-inline: 10px; }
-  .photo-export-toolbar { bottom: calc(64px + env(safe-area-inset-bottom)); }
+  .photo-export-toolbar { bottom: var(--mobile-nav-height); }
   .album-photo-viewer .photo-viewer-image { max-height: 55dvh; }
 }
 

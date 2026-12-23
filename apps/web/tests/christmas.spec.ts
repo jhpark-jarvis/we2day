@@ -20,38 +20,76 @@ test("The greeting closes on its own and leaves the calendar usable", async ({ p
   await expect(page.locator(".winter-intro")).toHaveCount(0);
 });
 
-test("Snow stays on the menu edge when the bottom of the page moves", async ({ page }) => {
+test("The menu and snow stay at the viewport bottom during a bottom pull", async ({ page }) => {
   await installed(page);
   await page.goto("/preview");
+  const bar = page.locator(".app-navigation");
   const canvas = page.locator(".winter-visit canvas");
-  await expect(canvas).toBeVisible();
+  await expect(canvas).toBeVisible({ timeout: 10000 });
   await expect(page.locator(".winter-intro")).toHaveCount(0);
 
-  // A bottom pull can move the sticky bar without triggering ResizeObserver.
-  // Provide a scrollable tail to reproduce that displacement on both engines.
+  // Move the document past its normal end without relying on OS rubber-banding.
   await page.addStyleTag({ content: ".app-main{min-height:150vh} .app-shell{margin-bottom:72px}" });
-  const position = () =>
+  const gaps = () =>
     canvas.evaluate((el) => {
       const edge = el.closest(".winter-visit")?.getBoundingClientRect();
       const nav = el.closest("nav")?.getBoundingClientRect();
       if (!edge || !nav) throw new Error("Missing navigation edge");
       const field = el.getBoundingClientRect();
-      return { top: nav.top, gap: Math.abs(field.bottom - edge.bottom), coversTop: field.top <= 1 };
+      return Math.max(
+        Math.abs(innerHeight - nav.bottom),
+        Math.abs(field.bottom - edge.bottom),
+        field.top,
+      );
     });
-  const before = await position();
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  await expect.poll(async () => (await position()).top).toBeLessThan(before.top - 50);
-  await expect.poll(async () => (await position()).gap).toBeLessThan(1);
   for (const [width, height] of [
+    [390, 844],
     [740, 360],
     [390, 844],
   ]) {
     await page.setViewportSize({ width, height });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+    await expect.poll(gaps).toBeLessThan(1);
+    await bar.locator("a").first().click({ trial: true });
     await page.evaluate(() => window.scrollTo(0, 0));
-    await expect.poll(async () => (await position()).gap).toBeLessThan(1);
-    expect((await position()).coversTop).toBe(true);
-    await page.locator(".app-navigation a").first().click({ trial: true });
+    await expect.poll(gaps).toBeLessThan(1);
   }
+});
+
+test("The mobile menu reserves its full height for the last control", async ({ page }) => {
+  await page.goto("/preview");
+  const bar = page.locator(".app-navigation");
+  await page.addStyleTag({
+    content:
+      ".app-navigation{padding-bottom:34px!important} .app-navigation a{font-size:20px!important}",
+  });
+  await page.locator("main").evaluate((el) => {
+    const field = document.createElement("input");
+    field.id = "last-field";
+    field.style.display = "block";
+    el.append(field);
+  });
+  const field = page.locator("#last-field");
+  await field.focus();
+  for (const width of [320, 840]) {
+    await page.setViewportSize({ width, height: 568 });
+    await expect(bar).toHaveCSS("position", "fixed");
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          window.scrollTo(0, document.documentElement.scrollHeight);
+          const last = document.querySelector("#last-field")?.getBoundingClientRect();
+          const menu = document.querySelector(".app-navigation")?.getBoundingClientRect();
+          return last && menu && menu.top >= last.bottom && Math.abs(menu.bottom - innerHeight) < 1;
+        }),
+      )
+      .toBe(true);
+    await field.click({ trial: true });
+    await bar.locator("a").last().click({ trial: true });
+  }
+  await page.setViewportSize({ width: 1100, height: 820 });
+  await expect(bar).toHaveCSS("position", "static");
 });
 
 test("Seasonal themes respect the page width, touch targets and device theme", async ({

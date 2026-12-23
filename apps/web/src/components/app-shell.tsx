@@ -2,7 +2,7 @@
 
 import { CalendarDays, Heart, Images, Settings2 } from "lucide-react";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Christmas } from "@/components/christmas";
 import { PageHeadingTarget } from "@/components/page-heading";
 import Link from "@/components/progress-link";
@@ -25,6 +25,25 @@ export function AppShell({
   const pathname = usePathname();
   const [headingTarget, setHeadingTarget] = useState<HTMLDivElement | null>(null);
   const defaultTitle = routeTitle(pathname);
+  const menu = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const bar = menu.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement.style;
+    const observer = new ResizeObserver(([entry]) => {
+      if (getComputedStyle(bar).position !== "fixed") {
+        root.removeProperty("--mobile-nav-height");
+        return;
+      }
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? bar.getBoundingClientRect().height;
+      root.setProperty("--mobile-nav-height", `${height}px`);
+    });
+    observer.observe(bar, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      root.removeProperty("--mobile-nav-height");
+    };
+  }, []);
   return (
     <PageHeadingTarget.Provider value={headingTarget}>
       <div className="app-shell">
@@ -42,7 +61,7 @@ export function AppShell({
         <main id="main" className="app-main">
           {children}
         </main>
-        <nav className="app-navigation" aria-label="주요 메뉴">
+        <nav ref={menu} className="app-navigation" aria-label="주요 메뉴">
           {navigation.map(({ href, label, icon: Icon }) => {
             const active =
               href === "/"
