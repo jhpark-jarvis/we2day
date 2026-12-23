@@ -20,6 +20,40 @@ test("The greeting closes on its own and leaves the calendar usable", async ({ p
   await expect(page.locator(".winter-intro")).toHaveCount(0);
 });
 
+test("Snow stays on the menu edge when the bottom of the page moves", async ({ page }) => {
+  await installed(page);
+  await page.goto("/preview");
+  const canvas = page.locator(".winter-visit canvas");
+  await expect(canvas).toBeVisible();
+  await expect(page.locator(".winter-intro")).toHaveCount(0);
+
+  // A bottom pull can move the sticky bar without triggering ResizeObserver.
+  // Provide a scrollable tail to reproduce that displacement on both engines.
+  await page.addStyleTag({ content: ".app-main{min-height:150vh} .app-shell{margin-bottom:72px}" });
+  const position = () =>
+    canvas.evaluate((el) => {
+      const edge = el.closest(".winter-visit")?.getBoundingClientRect();
+      const nav = el.closest("nav")?.getBoundingClientRect();
+      if (!edge || !nav) throw new Error("Missing navigation edge");
+      const field = el.getBoundingClientRect();
+      return { top: nav.top, gap: Math.abs(field.bottom - edge.bottom), coversTop: field.top <= 1 };
+    });
+  const before = await position();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(async () => (await position()).top).toBeLessThan(before.top - 50);
+  await expect.poll(async () => (await position()).gap).toBeLessThan(1);
+  for (const [width, height] of [
+    [740, 360],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(async () => (await position()).gap).toBeLessThan(1);
+    expect((await position()).coversTop).toBe(true);
+    await page.locator(".app-navigation a").first().click({ trial: true });
+  }
+});
+
 test("Seasonal themes respect the page width, touch targets and device theme", async ({
   page,
   context,

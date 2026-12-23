@@ -111,7 +111,6 @@ function snowfall(canvas: HTMLCanvasElement, ledge: HTMLElement) {
   const random = Math.random;
   let width = 0;
   let height = 0;
-  let floor = 0;
   const flakes = Array.from({ length: 56 }, (_, i) => ({
     x: random(),
     y: random(),
@@ -135,11 +134,9 @@ function snowfall(canvas: HTMLCanvasElement, ledge: HTMLElement) {
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    floor = Math.min(height, ledge.getBoundingClientRect().bottom);
   }
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  observer.observe(ledge.parentElement ?? ledge);
   resize();
   let id = 0;
   let last = 0;
@@ -161,7 +158,6 @@ function snowfall(canvas: HTMLCanvasElement, ledge: HTMLElement) {
     const step = Math.min(0.08, (now - last) / 1000);
     last = now;
     const intro = !!ledge.firstElementChild?.classList.contains("winter-intro");
-    const ground = intro ? height : floor;
     if (intro) start = now;
     ctx.clearRect(0, 0, width, height);
     const age = Math.min(1, (now - start) / 18000);
@@ -173,21 +169,21 @@ function snowfall(canvas: HTMLCanvasElement, ledge: HTMLElement) {
       ] as const) {
         ctx.fillStyle = fill;
         ctx.beginPath();
-        ctx.moveTo(0, floor + 1);
+        ctx.moveTo(0, height);
         for (let i = 0; i < bank.length; i++) {
           const x = (width * i) / (bank.length - 1);
           const mound = 1.5 + Math.sin(i * 0.71) + 1.2 * Math.cos(i * 0.32);
           const depth = 0.4 + age * (1.1 + mound * 0.45) + Math.min(1.2, bank[i]);
-          ctx.lineTo(x, floor - depth - offset);
+          ctx.lineTo(x, height - depth - offset);
         }
-        ctx.lineTo(width, floor + 1);
+        ctx.lineTo(width, height);
         ctx.fill();
       }
     }
     // Put the brightest points in the page gutters, away from date markers.
     for (const star of stars) {
       const x = width * (intro ? (star.phase * 1.6) % 1 : star.x);
-      const y = ground * star.y;
+      const y = height * star.y;
       const glow = (1 + Math.sin(now / 640 + star.phase)) / 2;
       const r = star.radius * (0.38 + glow * 0.85);
       ctx.globalAlpha = 0.14 + glow ** 2 * 0.78;
@@ -208,7 +204,7 @@ function snowfall(canvas: HTMLCanvasElement, ledge: HTMLElement) {
       flake.x = (flake.x + ((Math.sin(now / 1400 + flake.phase) * 13 + 4) * step) / width + 1) % 1;
       const x = flake.x * width;
       const y = flake.y * height;
-      if (y >= ground - (intro ? 0 : 1 + age * 2.5)) {
+      if (y >= height - (intro ? 0 : 1 + age * 2.5)) {
         if (!intro) {
           const i = Math.round(flake.x * (bank.length - 1));
           bank[i] = Math.min(4, bank[i] + 1.8);
