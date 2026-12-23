@@ -34,6 +34,10 @@ export function seoulToday(): string {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
+export function isChristmasSeason() {
+  return seoulToday().startsWith("2026-12-");
+}
+
 export function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
 }

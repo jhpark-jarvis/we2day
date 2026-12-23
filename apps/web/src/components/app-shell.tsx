@@ -3,6 +3,7 @@
 import { CalendarDays, Heart, Images, Settings2 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { Christmas } from "@/components/christmas";
 import { PageHeadingTarget } from "@/components/page-heading";
 import Link from "@/components/progress-link";
 import { Wordmark } from "@/components/wordmark";
@@ -14,7 +15,13 @@ const navigation = [
   { href: "/settings", label: "설정", icon: Settings2 },
 ];
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({
+  children,
+  inSeason,
+}: {
+  children: React.ReactNode;
+  inSeason?: boolean;
+}) {
   const pathname = usePathname();
   const [headingTarget, setHeadingTarget] = useState<HTMLDivElement | null>(null);
   const defaultTitle = routeTitle(pathname);
@@ -72,6 +79,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </Link>
             );
           })}
+          {(inSeason || process.env.NODE_ENV === "development") && (
+            <Christmas inSeason={!!inSeason} />
+          )}
         </nav>
       </div>
     </PageHeadingTarget.Provider>

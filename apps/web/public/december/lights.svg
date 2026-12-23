@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 28" preserveAspectRatio="none">
+  <style>
+    @keyframes shimmer { 0%,100% { opacity:.48 } 45% { opacity:1 } }
+    #strand use { animation: shimmer 2.8s ease-in-out infinite; }
+    #strand use:nth-child(even) { animation-delay:-1.35s; }
+    #strand use:nth-child(3n) { animation-delay:-.7s; }
+  </style>
+  <defs>
+    <radialGradient id="glow">
+      <stop stop-color="#ffeb98" stop-opacity=".85"/>
+      <stop offset=".35" stop-color="#ffbf4d" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#ffb53d" stop-opacity="0"/>
+    </radialGradient>
+    <g id="lamp">
+      <path stroke="#e8b762" stroke-width="1.6" d="M0-1v4"/>
+      <circle cy="4" r="11" fill="url(#glow)"/>
+      <ellipse cy="4.5" rx="2" ry="2.7" fill="#ffedb2"/>
+      <circle cx="-.25" cy="4" r="1.35" fill="white"/>
+    </g>
+    <g id="strand">
+      <path d="M-2 1 Q48 22 98 1" fill="none" stroke="#e6b461" stroke-opacity=".74"/>
+      <use href="#lamp" x="9" y="5"/>
+      <use href="#lamp" x="28" y="9.8"/>
+      <use href="#lamp" x="48" y="11.6"/>
+      <use href="#lamp" x="68" y="9.8"/>
+      <use href="#lamp" x="87" y="5"/>
+    </g>
+  </defs>
+  <use href="#strand"/><use href="#strand" x="98"/><use href="#strand" x="196"/><use href="#strand" x="294"/>
+</svg>

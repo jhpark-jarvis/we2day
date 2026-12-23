@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import { AppShell } from "@/components/app-shell";
 import { PwaRegistration } from "@/components/pwa-registration";
+import { isChristmasSeason } from "@/lib/calendar";
 import { iphoneStartupImages } from "@/lib/iphone-startup";
 import { APP_BACKGROUND, resolveTheme, THEME_COOKIE } from "@/lib/theme";
 import "./styles.css";
@@ -28,6 +29,7 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const inSeason = isChristmasSeason();
   const theme = resolveTheme((await cookies()).get(THEME_COOKIE)?.value);
   return (
     <html
@@ -37,7 +39,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     >
       <body>
         <PwaRegistration />
-        <AppShell>{children}</AppShell>
+        <AppShell inSeason={inSeason}>{children}</AppShell>
       </body>
     </html>
   );

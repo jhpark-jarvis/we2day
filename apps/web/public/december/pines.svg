@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 58 29">
+  <defs>
+    <g id="tree">
+      <path fill="#49736e" d="M0-27-7-14h3l-6 9h4l-5 5h22L6-5h4l-6-9h3Z"/>
+      <path fill="#f3fbff" d="M0-27-6-16l4-1 1 1 2-2 5 2ZM-5-12l-3 5 4-1 2 2 3-2 6 1-2-4-4 1-3-2Z"/>
+      <circle cx="3" cy="-5" r="1.6" fill="#edb753"/><circle cx="1" cy="-14" r="1.5" fill="#eb5751"/>
+    </g>
+  </defs>
+  <use href="#tree" transform="translate(2 29) scale(.67)"/>
+  <use href="#tree" transform="translate(19 29)"/>
+  <use href="#tree" transform="translate(33 29) scale(.72)"/>
+  <use href="#tree" transform="translate(44 29) scale(.46)"/>
+</svg>

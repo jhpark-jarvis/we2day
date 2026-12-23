@@ -1,3 +1,4 @@
 /* Keep the base and the mobile overrides in one render-blocking request. */
 @import "./globals.css";
 @import "./mobile.css";
+@import "./christmas.css";
